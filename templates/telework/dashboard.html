@@ -1,0 +1,338 @@
+{% extends "base.html" %}
+{% block title %}Tableau de bord — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Bonjour {{ user.get_display_name }}</h1>
+        <p class="text-muted mb-0">
+            {% if team_ready %}
+            Semaine {{ overview.iso_week }} ({{ overview.week_start|date:"d/m/Y" }} au {{ overview.week_end|date:"d/m/Y" }}) · Fuseau Europe/Brussels
+            {% else %}
+            Bienvenue sur Smart Telework
+            {% endif %}
+        </p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'telework:reservations' %}" class="btn btn-primary fw-semibold">
+            <i class="bi bi-plus-lg me-1"></i>Réserver un jour
+        </a>
+        <a href="{% url 'telework:planning' %}" class="btn btn-light border">
+            <i class="bi bi-calendar3 me-1"></i>Voir le planning
+        </a>
+    </div>
+</div>
+
+{% if not team_ready %}
+<div class="st-card p-4 text-center">
+    <i class="bi bi-people fs-1 text-primary d-block mb-2"></i>
+    <h2 class="h5 fw-bold">Équipe en attente de configuration</h2>
+    <p class="text-muted mb-3">
+        Aucun collaborateur n'est encore configuré dans la rotation hebdomadaire.
+    </p>
+    {% if user.is_admin_role %}
+    <a href="{% url 'telework:admin_dashboard' %}" class="btn btn-primary">
+        <i class="bi bi-shield-lock me-1"></i>Configurer les collaborateurs
+    </a>
+    {% endif %}
+</div>
+{% else %}
+
+<!-- Row 1: Priority Card + Personal Summary -->
+<div class="row g-4 mb-4">
+    <div class="col-lg-7">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <div class="d-flex align-items-center gap-2">
+                    <i class="bi bi-stars text-primary fs-5"></i>
+                    <h2 class="h6 fw-bold mb-0">Priorité de la semaine</h2>
+                </div>
+                <span class="st-badge-status
+                    {% if overview.effective_status == 'ACTIVE' %}bg-primary-subtle text-primary
+                    {% elif overview.effective_status == 'COMPLETED' or overview.effective_status == 'RELEASED' %}bg-success-subtle text-success
+                    {% elif overview.effective_status == 'SKIPPED' %}bg-warning-subtle text-warning-emphasis
+                    {% elif overview.effective_status == 'EXPIRED' %}bg-secondary-subtle text-secondary
+                    {% else %}bg-info-subtle text-info-emphasis{% endif %}">
+                    {{ overview.effective_status_label }}
+                </span>
+            </div>
+            <div class="st-card-body">
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-3">
+                    <div class="d-flex align-items-center gap-3">
+                        <span class="st-avatar" style="width: 48px; height: 48px; font-size: 1rem; background-color: {{ overview.rotation.priority_employee.color_hex }};">
+                            {{ overview.rotation.priority_employee.initials }}
+                        </span>
+                        <div>
+                            <div class="text-muted small">Collaborateur prioritaire</div>
+                            <div class="h5 fw-bold mb-0">{{ overview.rotation.priority_employee.get_display_name }}</div>
+                        </div>
+                    </div>
+                    <div class="text-end">
+                        <div class="text-muted small">Échéance de priorité</div>
+                        <div class="fw-semibold st-tabular">{{ overview.deadline_local|date:"d/m/Y à H:i" }}</div>
+                        {% if overview.effective_status == 'ACTIVE' %}
+                        <div id="stPriorityCountdown" data-deadline="{{ deadline_iso }}" class="small text-primary fw-semibold st-tabular"></div>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="p-3 rounded-3 bg-light border d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <div class="small">
+                        <span class="text-muted">Prochain prioritaire :</span>
+                        <strong>{{ overview.next_rotation.priority_employee.get_display_name }}</strong>
+                        <span class="text-muted st-tabular">(semaine du {{ overview.next_rotation.week_start_date|date:"d/m/Y" }})</span>
+                    </div>
+                    {% if can_release_priority %}
+                    <form method="post" action="{% url 'telework:release_priority' overview.week_start|date:'Y-m-d' %}" class="m-0">
+                        {% csrf_token %}
+                        <input type="hidden" name="next" value="{% url 'telework:dashboard' %}">
+                        <button type="button"
+                                class="btn btn-sm btn-outline-primary fw-semibold"
+                                data-confirm-form
+                                data-confirm-title="Libérer la priorité"
+                                data-confirm-message="Confirmez-vous la libération de la priorité pour cette semaine ? Les autres collaborateurs pourront immédiatement réserver les places restantes."
+                                data-confirm-btn="Libérer la priorité">
+                            <i class="bi bi-unlock me-1"></i>Libérer ma priorité
+                        </button>
+                    </form>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-5">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0">Mon résumé hebdomadaire</h2>
+                <a href="{% url 'telework:reservations' %}" class="small text-decoration-none">Gérer</a>
+            </div>
+            <div class="st-card-body">
+                <div class="row g-3">
+                    <div class="col-6">
+                        <div class="p-3 rounded-3 bg-light border h-100">
+                            <div class="text-muted small">Jours réservés</div>
+                            <div class="h4 fw-bold mb-0 st-tabular">{{ user_booked_count }} / {{ overview.weekly_limit }}</div>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="p-3 rounded-3 bg-light border h-100">
+                            <div class="text-muted small">Quota restant</div>
+                            <div class="h4 fw-bold mb-0 text-primary st-tabular">{{ user_remaining_weekly }}</div>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="p-3 rounded-3 bg-light border h-100">
+                            <div class="text-muted small">Prochaine réservation</div>
+                            <div class="fw-bold st-tabular">
+                                {% if next_user_reservation %}{{ next_user_reservation.date|date:"d/m/Y" }}{% else %}Aucune{% endif %}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="p-3 rounded-3 bg-light border h-100">
+                            <div class="text-muted small">Position rotation</div>
+                            <div class="fw-bold st-tabular">
+                                {% if priority_position %}#{{ priority_position }} / {{ team_size }}{% else %}Hors rotation{% endif %}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Row 2: Weekly KPIs -->
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-3">
+        <div class="st-card p-3 d-flex align-items-center gap-3">
+            <div class="st-kpi-icon bg-primary-subtle text-primary"><i class="bi bi-calendar2-check"></i></div>
+            <div>
+                <div class="text-muted small">Réservations confirmées</div>
+                <div class="h4 fw-bold mb-0 st-tabular">{{ overview.total_confirmed }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="st-card p-3 d-flex align-items-center gap-3">
+            <div class="st-kpi-icon bg-success-subtle text-success"><i class="bi bi-check2-circle"></i></div>
+            <div>
+                <div class="text-muted small">Places disponibles</div>
+                <div class="h4 fw-bold mb-0 st-tabular">{{ overview.total_remaining }} / {{ overview.total_capacity }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="st-card p-3 d-flex align-items-center gap-3">
+            <div class="st-kpi-icon bg-info-subtle text-info-emphasis"><i class="bi bi-people"></i></div>
+            <div>
+                <div class="text-muted small">Capacité max / jour</div>
+                <div class="h4 fw-bold mb-0 st-tabular">{{ overview.config.max_employees_per_day }} pers.</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="st-card p-3 d-flex align-items-center gap-3">
+            <div class="st-kpi-icon bg-warning-subtle text-warning-emphasis"><i class="bi bi-file-earmark-pdf"></i></div>
+            <div>
+                <div class="text-muted small">Export rapide</div>
+                <a href="{% url 'telework:export_weekly_pdf' %}?week={{ overview.week_start|date:'Y-m-d' }}" class="fw-semibold text-decoration-none small">
+                    Télécharger le PDF semaine <i class="bi bi-download ms-1"></i>
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Row 3: 5-Day Overview -->
+<div class="st-card mb-4">
+    <div class="st-card-header">
+        <h2 class="h6 fw-bold mb-0">Aperçu de la semaine (Lundi à Vendredi)</h2>
+        <a href="{% url 'telework:reservations' %}" class="btn btn-sm btn-outline-primary">Réserver</a>
+    </div>
+    <div class="st-card-body">
+        <div class="row g-3 row-cols-1 row-cols-md-2 row-cols-xl-5">
+            {% for day in overview.days %}
+            <div class="col">
+                <div class="st-day-card {% if day.is_today %}is-today{% endif %} {% if day.is_blocked %}is-holiday{% endif %}">
+                    <div>
+                        <div class="d-flex justify-content-between align-items-start mb-2">
+                            <div>
+                                <div class="fw-bold">{{ day.weekday_name }}</div>
+                                <div class="small text-muted st-tabular">{{ day.date|date:"d/m/Y" }}</div>
+                            </div>
+                            {% if day.is_blocked %}
+                            <span class="badge bg-danger">Férié</span>
+                            {% elif day.is_full %}
+                            <span class="badge bg-secondary">Complet</span>
+                            {% else %}
+                            <span class="badge bg-success-subtle text-success st-tabular">{{ day.remaining }} libre(s)</span>
+                            {% endif %}
+                        </div>
+
+                        {% if day.is_blocked %}
+                        <p class="small text-danger mb-2">{{ day.holiday.name }}</p>
+                        {% else %}
+                        <div class="small text-muted mb-2 st-tabular">{{ day.occupied }} / {{ day.max_capacity }} occupée(s)</div>
+                        <div class="d-flex flex-column gap-1 mb-3">
+                            {% for res in day.reservations %}
+                            <span class="st-emp-pill" style="background-color: {{ res.employee.color_hex }};">
+                                {{ res.employee.get_display_name }}
+                            </span>
+                            {% empty %}
+                            <span class="small text-muted fst-italic">Aucune réservation</span>
+                            {% endfor %}
+                            {% for ab in day.absences %}
+                            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle text-start">
+                                Absent : {{ ab.employee.get_display_name }}
+                            </span>
+                            {% endfor %}
+                        </div>
+                        {% endif %}
+                    </div>
+
+                    {% if not day.is_blocked and not day.is_past and not day.is_full and day.date not in user_booked_dates and user_can_book_now %}
+                    <form method="post" action="{% url 'telework:reservation_create' %}" class="m-0">
+                        {% csrf_token %}
+                        <input type="hidden" name="date" value="{{ day.date|date:'Y-m-d' }}">
+                        <input type="hidden" name="next" value="{% url 'telework:dashboard' %}">
+                        <button type="button"
+                                class="btn btn-sm btn-outline-primary w-100"
+                                data-confirm-form
+                                data-confirm-title="Confirmer la réservation"
+                                data-confirm-message="Voulez-vous réserver votre journée de télétravail pour le {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }} ?"
+                                data-confirm-btn="Confirmer">
+                            Réserver
+                        </button>
+                    </form>
+                    {% endif %}
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+
+<!-- Row 4: Chart.js Statistics -->
+<div class="row g-4">
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0">Jours réservés par collaborateur (cette semaine)</h2>
+            </div>
+            <div class="st-card-body">
+                <canvas id="stEmployeeChart" height="190"></canvas>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0">Occupation journalière de l'équipe</h2>
+            </div>
+            <div class="st-card-body">
+                <canvas id="stOccupancyChart" height="190"></canvas>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+{% if team_ready %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const data = {{ chart_data_json|safe }};
+    const empCtx = document.getElementById("stEmployeeChart");
+    if (empCtx) {
+        new Chart(empCtx, {
+            type: "bar",
+            data: {
+                labels: data.employeeLabels,
+                datasets: [{
+                    label: "Jours réservés",
+                    data: data.employeeCounts,
+                    backgroundColor: data.employeeColors,
+                    borderRadius: 8,
+                    maxBarThickness: 44
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: { legend: { display: false } },
+                scales: {
+                    y: { beginAtZero: true, suggestedMax: data.maxWeekly, ticks: { stepSize: 1 } }
+                }
+            }
+        });
+    }
+
+    const occCtx = document.getElementById("stOccupancyChart");
+    if (occCtx) {
+        new Chart(occCtx, {
+            type: "bar",
+            data: {
+                labels: data.dayLabels,
+                datasets: [{
+                    label: "Collaborateurs en télétravail",
+                    data: data.dayCounts,
+                    backgroundColor: "#2563EB",
+                    borderRadius: 8,
+                    maxBarThickness: 44
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: { legend: { display: false } },
+                scales: {
+                    y: { beginAtZero: true, suggestedMax: data.maxDaily, ticks: { stepSize: 1 } }
+                }
+            }
+        });
+    }
+});
+</script>
+{% endif %}
+{% endblock %}

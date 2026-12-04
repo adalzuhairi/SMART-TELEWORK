@@ -1,0 +1,571 @@
+{% extends "base.html" %}
+{% block title %}Administration — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Administration Smart Telework</h1>
+        <p class="text-muted mb-0">Gestion de l'équipe, rotation, paramètres métier, absences, jours fériés et exports.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'audit:history' %}" class="btn btn-light border">
+            <i class="bi bi-clock-history me-1"></i>Journal d'audit
+        </a>
+    </div>
+</div>
+
+{% if generated_invite %}
+<div class="alert alert-success border-0 shadow-sm mb-4">
+    <div class="fw-bold mb-1">
+        <i class="bi bi-link-45deg me-1"></i>Lien unique d'activation pour {{ generated_invite.display_name }} (@{{ generated_invite.username }})
+    </div>
+    <p class="small mb-2">Communiquez ce lien sécurisé à usage unique au collaborateur afin qu'il définisse son propre mot de passe :</p>
+    <div class="input-group input-group-sm">
+        <input type="text" class="form-control font-monospace" id="stInviteLinkInput" value="{{ generated_invite.link }}" readonly>
+        <button class="btn btn-dark" type="button" data-copy-target="#stInviteLinkInput">
+            <i class="bi bi-clipboard me-1"></i>Copier
+        </button>
+    </div>
+</div>
+{% endif %}
+
+{% if absence_conflict %}
+<div class="alert alert-warning border-0 shadow-sm mb-4">
+    <h2 class="h6 fw-bold mb-1"><i class="bi bi-exclamation-triangle me-1"></i>Décision requise sur des réservations existantes</h2>
+    <p class="small mb-2">{{ absence_conflict.message }}</p>
+    <div class="d-flex flex-wrap gap-2">
+        <form method="post" action="{% url 'telework:admin_declare_absence' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="employee" value="{{ absence_conflict.employee_id }}">
+            <input type="hidden" name="start_date" value="{{ absence_conflict.start_date }}">
+            <input type="hidden" name="end_date" value="{{ absence_conflict.end_date }}">
+            <input type="hidden" name="reason" value="{{ absence_conflict.reason }}">
+            <input type="hidden" name="existing_reservation_action" value="CANCEL">
+            <button type="submit" class="btn btn-sm btn-danger">
+                Déclarer l'absence et annuler les réservations ({{ absence_conflict.reservations|join:", " }})
+            </button>
+        </form>
+        <form method="post" action="{% url 'telework:admin_declare_absence' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="employee" value="{{ absence_conflict.employee_id }}">
+            <input type="hidden" name="start_date" value="{{ absence_conflict.start_date }}">
+            <input type="hidden" name="end_date" value="{{ absence_conflict.end_date }}">
+            <input type="hidden" name="reason" value="{{ absence_conflict.reason }}">
+            <input type="hidden" name="existing_reservation_action" value="KEEP">
+            <button type="submit" class="btn btn-sm btn-outline-dark">
+                Déclarer l'absence et conserver les réservations
+            </button>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+<!-- 1. Collaborateurs -->
+<div class="st-card mb-4">
+    <div class="st-card-header">
+        <h2 class="h6 fw-bold mb-0"><i class="bi bi-people me-2 text-primary"></i>Comptes collaborateurs</h2>
+        <button class="btn btn-sm btn-primary" type="button" data-bs-toggle="collapse" data-bs-target="#collapseAddEmployee">
+            <i class="bi bi-person-plus me-1"></i>Ajouter un collaborateur
+        </button>
+    </div>
+    <div class="collapse border-bottom bg-light" id="collapseAddEmployee">
+        <div class="st-card-body">
+            <form method="post" action="{% url 'telework:admin_employee_create' %}" class="row g-3">
+                {% csrf_token %}
+                <div class="col-md-3">
+                    <label class="form-label small fw-semibold">{{ employee_create_form.username.label }}</label>
+                    {{ employee_create_form.username }}
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-semibold">{{ employee_create_form.display_name.label }}</label>
+                    {{ employee_create_form.display_name }}
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-semibold">{{ employee_create_form.email.label }}</label>
+                    {{ employee_create_form.email }}
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-semibold">{{ employee_create_form.role.label }}</label>
+                    {{ employee_create_form.role }}
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold">{{ employee_create_form.color_hex.label }}</label>
+                    {{ employee_create_form.color_hex }}
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold">{{ employee_create_form.rotation_order.label }}</label>
+                    {{ employee_create_form.rotation_order }}
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small fw-semibold">{{ employee_create_form.initial_password.label }}</label>
+                    {{ employee_create_form.initial_password }}
+                    <div class="form-text small">{{ employee_create_form.initial_password.help_text }}</div>
+                </div>
+                <div class="col-md-4 d-flex align-items-center gap-3 pt-3">
+                    <div class="form-check">
+                        {{ employee_create_form.is_in_rotation }}
+                        <label class="form-check-label small">{{ employee_create_form.is_in_rotation.label }}</label>
+                    </div>
+                    <div class="form-check">
+                        {{ employee_create_form.is_active }}
+                        <label class="form-check-label small">{{ employee_create_form.is_active.label }}</label>
+                    </div>
+                </div>
+                <div class="col-12">
+                    <button type="submit" class="btn btn-primary btn-sm fw-semibold">Créer le compte</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Collaborateur</th>
+                    <th>Identifiant</th>
+                    <th>Rôle</th>
+                    <th>Rotation</th>
+                    <th>Statut</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for emp in employees %}
+                <tr>
+                    <td>
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="st-avatar st-avatar-sm" style="background-color: {{ emp.color_hex }};">{{ emp.initials }}</span>
+                            <strong>{{ emp.get_display_name }}</strong>
+                        </div>
+                    </td>
+                    <td><code>{{ emp.username }}</code></td>
+                    <td>{{ emp.get_role_display }}</td>
+                    <td>
+                        {% if emp.is_in_rotation %}
+                        <span class="badge bg-primary-subtle text-primary">Position #{{ emp.rotation_order|default:"-" }}</span>
+                        {% else %}
+                        <span class="text-muted">Hors rotation</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if emp.is_active %}
+                        <span class="badge bg-success-subtle text-success">Actif</span>
+                        {% else %}
+                        <span class="badge bg-secondary-subtle text-secondary">Désactivé</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end text-nowrap">
+                        <a href="{% url 'telework:admin_employee_edit' emp.pk %}" class="btn btn-sm btn-light border">Modifier</a>
+                        <form method="post" action="{% url 'telework:admin_employee_invite' emp.pk %}" class="d-inline">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-sm btn-outline-primary" title="Générer un lien de définition de mot de passe">
+                                <i class="bi bi-key"></i>
+                            </button>
+                        </form>
+                        {% if emp.pk != user.pk %}
+                        <form method="post" action="{% url 'telework:admin_employee_toggle' emp.pk %}" class="d-inline">
+                            {% csrf_token %}
+                            <button type="button"
+                                    class="btn btn-sm {% if emp.is_active %}btn-outline-danger{% else %}btn-outline-success{% endif %}"
+                                    data-confirm-form
+                                    data-confirm-title="{% if emp.is_active %}Désactiver le compte{% else %}Activer le compte{% endif %}"
+                                    data-confirm-message="Confirmez-vous cette opération pour {{ emp.get_display_name }} ?"
+                                    data-confirm-btn="Confirmer"
+                                    data-confirm-variant="{% if emp.is_active %}btn-danger{% else %}btn-success{% endif %}">
+                                {% if emp.is_active %}Désactiver{% else %}Activer{% endif %}
+                            </button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- 2. Configuration Rotation & Limites + Correction exceptionnelle -->
+<div class="row g-4 mb-4" id="rotation-config">
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-sliders me-2 text-primary"></i>Paramètres de rotation et limites</h2>
+            </div>
+            <div class="st-card-body">
+                <form method="post" action="{% url 'telework:admin_update_config' %}" id="stConfigForm">
+                    {% csrf_token %}
+                    <input type="hidden" name="ordered_employee_ids" id="stOrderedIdsInput" value="">
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ config_form.rotation_start_date.label }}</label>
+                            {{ config_form.rotation_start_date }}
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label small fw-semibold">{{ config_form.max_days_per_week.label }}</label>
+                            {{ config_form.max_days_per_week }}
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label small fw-semibold">{{ config_form.max_employees_per_day.label }}</label>
+                            {{ config_form.max_employees_per_day }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ config_form.priority_deadline_weekday.label }}</label>
+                            {{ config_form.priority_deadline_weekday }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ config_form.priority_deadline_time.label }}</label>
+                            {{ config_form.priority_deadline_time }}
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">Ordre de rotation (semaines futures uniquement)</label>
+                        <ul class="list-group" id="stRotationOrderList">
+                            {% for emp in rotation_employees %}
+                            <li class="list-group-item d-flex justify-content-between align-items-center py-2" data-emp-id="{{ emp.pk }}">
+                                <div class="d-flex align-items-center gap-2">
+                                    <span class="st-avatar st-avatar-sm" style="background-color: {{ emp.color_hex }};">{{ emp.initials }}</span>
+                                    <span class="fw-medium small">{{ emp.get_display_name }}</span>
+                                </div>
+                                <div class="btn-group btn-group-sm">
+                                    <button type="button" class="btn btn-light border st-move-up" title="Monter"><i class="bi bi-arrow-up"></i></button>
+                                    <button type="button" class="btn btn-light border st-move-down" title="Descendre"><i class="bi bi-arrow-down"></i></button>
+                                </div>
+                            </li>
+                            {% empty %}
+                            <li class="list-group-item text-muted small">Aucun collaborateur dans la rotation.</li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary btn-sm fw-semibold">Enregistrer la configuration</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-wrench-adjustable me-2 text-warning"></i>Correction exceptionnelle d'une semaine</h2>
+            </div>
+            <div class="st-card-body">
+                <form method="post" action="{% url 'telework:admin_override_rotation' %}">
+                    {% csrf_token %}
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ override_form.week_start_date.label }}</label>
+                            {{ override_form.week_start_date }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ override_form.priority_employee.label }}</label>
+                            {{ override_form.priority_employee }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ override_form.status.label }}</label>
+                            {{ override_form.status }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ override_form.reason.label }}</label>
+                            {{ override_form.reason }}
+                        </div>
+                        <div class="col-12">
+                            <button type="button"
+                                    class="btn btn-warning btn-sm fw-semibold"
+                                    data-confirm-form
+                                    data-confirm-title="Correction exceptionnelle"
+                                    data-confirm-message="Cette action modifie manuellement le collaborateur prioritaire ou le statut de la semaine ciblée et sera consignée dans le journal d'audit. Continuer ?"
+                                    data-confirm-btn="Appliquer la correction"
+                                    data-confirm-variant="btn-warning">
+                                Appliquer la correction
+                            </button>
+                        </div>
+                    </div>
+                </form>
+
+                <hr class="my-4">
+                <h3 class="h6 fw-bold mb-2">Prochaines semaines enregistrées</h3>
+                <div class="table-responsive">
+                    <table class="table table-sm small mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Lundi</th>
+                                <th>Prioritaire</th>
+                                <th>Statut</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for rot in upcoming_rotations %}
+                            <tr>
+                                <td class="st-tabular">{{ rot.week_start_date|date:"d/m/Y" }}</td>
+                                <td>{{ rot.priority_employee.get_display_name }}</td>
+                                <td>{{ rot.get_status_display }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 3. Absences & Jours fériés -->
+<div class="row g-4 mb-4">
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-person-dash me-2 text-danger"></i>Déclarer une absence</h2>
+            </div>
+            <div class="st-card-body">
+                <form method="post" action="{% url 'telework:admin_declare_absence' %}" class="row g-3 mb-4">
+                    {% csrf_token %}
+                    <div class="col-md-6">
+                        <label class="form-label small fw-semibold">{{ absence_form.employee.label }}</label>
+                        {{ absence_form.employee }}
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-semibold">{{ absence_form.start_date.label }}</label>
+                        {{ absence_form.start_date }}
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-semibold">{{ absence_form.end_date.label }}</label>
+                        {{ absence_form.end_date }}
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label small fw-semibold">{{ absence_form.reason.label }}</label>
+                        {{ absence_form.reason }}
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label small fw-semibold">{{ absence_form.existing_reservation_action.label }}</label>
+                        {{ absence_form.existing_reservation_action }}
+                    </div>
+                    <div class="col-12">
+                        <button type="submit" class="btn btn-danger btn-sm fw-semibold">Déclarer l'absence</button>
+                    </div>
+                </form>
+
+                <h3 class="h6 fw-bold mb-2">Absences récentes</h3>
+                <div class="table-responsive">
+                    <table class="table table-sm small align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Collaborateur</th>
+                                <th>Période</th>
+                                <th>Statut</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for ab in absences %}
+                            <tr>
+                                <td>{{ ab.employee.get_display_name }}</td>
+                                <td class="st-tabular">{{ ab.start_date|date:"d/m/Y" }} → {{ ab.end_date|date:"d/m/Y" }}</td>
+                                <td>{% if ab.is_active %}<span class="badge bg-warning-subtle text-warning-emphasis">Active</span>{% else %}<span class="badge bg-light text-muted">Annulée</span>{% endif %}</td>
+                                <td class="text-end">
+                                    {% if ab.is_active %}
+                                    <form method="post" action="{% url 'telework:admin_cancel_absence' ab.pk %}" class="m-0 d-inline">
+                                        {% csrf_token %}
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-secondary"
+                                                data-confirm-form
+                                                data-confirm-title="Annuler l'absence"
+                                                data-confirm-message="Confirmez-vous l'annulation de cette absence ?"
+                                                data-confirm-btn="Confirmer">
+                                            Annuler
+                                        </button>
+                                    </form>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="4" class="text-muted text-center py-3">Aucune absence enregistrée.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-calendar-x me-2 text-danger"></i>Jours fériés et indisponibilités</h2>
+            </div>
+            <div class="st-card-body">
+                <form method="post" action="{% url 'telework:admin_add_holiday' %}" class="row g-2 align-items-end mb-4">
+                    {% csrf_token %}
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold">{{ holiday_form.date.label }}</label>
+                        {{ holiday_form.date }}
+                    </div>
+                    <div class="col-md-5">
+                        <label class="form-label small fw-semibold">{{ holiday_form.name.label }}</label>
+                        {{ holiday_form.name }}
+                    </div>
+                    <div class="col-md-3 d-grid">
+                        <button type="submit" class="btn btn-primary btn-sm">Ajouter</button>
+                    </div>
+                    <div class="col-12">
+                        <div class="form-check">
+                            {{ holiday_form.is_blocking }}
+                            <label class="form-check-label small">{{ holiday_form.is_blocking.label }}</label>
+                        </div>
+                    </div>
+                </form>
+
+                <div class="table-responsive">
+                    <table class="table table-sm small align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Date</th>
+                                <th>Libellé</th>
+                                <th>Bloquant</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for h in holidays %}
+                            <tr>
+                                <td class="st-tabular">{{ h.date|date:"d/m/Y" }}</td>
+                                <td>{{ h.name }}</td>
+                                <td>{% if h.is_blocking %}Oui{% else %}Non{% endif %}</td>
+                                <td class="text-end">
+                                    <form method="post" action="{% url 'telework:admin_delete_holiday' h.pk %}" class="m-0 d-inline">
+                                        {% csrf_token %}
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-danger"
+                                                data-confirm-form
+                                                data-confirm-title="Supprimer le jour férié"
+                                                data-confirm-message="Supprimer '{{ h.name }}' ({{ h.date|date:'d/m/Y' }}) ?"
+                                                data-confirm-btn="Supprimer"
+                                                data-confirm-variant="btn-danger">
+                                            Supprimer
+                                        </button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="4" class="text-muted text-center py-3">Aucun jour férié configuré.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 4. Gestion des réservations & Exports -->
+<div class="row g-4">
+    <div class="col-lg-7">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-list-check me-2 text-primary"></i>Réservations confirmées récentes</h2>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0 small">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Date</th>
+                            <th>Collaborateur</th>
+                            <th>Semaine</th>
+                            <th class="text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for res in recent_reservations %}
+                        <tr>
+                            <td class="st-tabular">{{ res.date|date:"d/m/Y" }}</td>
+                            <td>{{ res.employee.get_display_name }}</td>
+                            <td class="st-tabular">S{{ res.weekly_rotation.iso_week }}/{{ res.weekly_rotation.iso_year }}</td>
+                            <td class="text-end">
+                                <form method="post" action="{% url 'telework:reservation_cancel' res.pk %}" class="m-0 d-inline">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="next" value="{% url 'telework:admin_dashboard' %}">
+                                    <input type="hidden" name="reason" value="Annulée par l'administrateur">
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-danger"
+                                            data-confirm-form
+                                            data-confirm-title="Annuler la réservation"
+                                            data-confirm-message="Annuler la réservation de {{ res.employee.get_display_name }} le {{ res.date|date:'d/m/Y' }} ?"
+                                            data-confirm-btn="Annuler"
+                                            data-confirm-variant="btn-danger">
+                                        Annuler
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="4" class="text-muted text-center py-3">Aucune réservation confirmée récente.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-5">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-file-earmark-bar-graph me-2 text-success"></i>Rapports et exports</h2>
+            </div>
+            <div class="st-card-body">
+                <div class="d-grid gap-2 mb-4">
+                    <a href="{% url 'telework:export_weekly_pdf' %}" class="btn btn-outline-primary text-start">
+                        <i class="bi bi-file-earmark-pdf me-2"></i>Export PDF — Planning de la semaine en cours
+                    </a>
+                    <a href="{% url 'telework:export_monthly_pdf' %}?year={{ today.year }}&month={{ today.month }}" class="btn btn-outline-primary text-start">
+                        <i class="bi bi-file-earmark-pdf me-2"></i>Export PDF — Rapport mensuel ({{ today|date:"m/Y" }})
+                    </a>
+                </div>
+                <form method="get" action="{% url 'telework:export_excel' %}" class="row g-2">
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold">Du</label>
+                        <input type="date" name="date_from" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold">Au</label>
+                        <input type="date" name="date_to" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-12">
+                        <button type="submit" class="btn btn-success btn-sm w-100 fw-semibold mt-1">
+                            <i class="bi bi-file-earmark-excel me-1"></i>Télécharger l'export Excel (.xlsx)
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const list = document.getElementById("stRotationOrderList");
+    const hiddenInput = document.getElementById("stOrderedIdsInput");
+    const syncOrder = () => {
+        if (!list || !hiddenInput) return;
+        const ids = Array.from(list.querySelectorAll("[data-emp-id]")).map(el => el.dataset.empId);
+        hiddenInput.value = ids.join(",");
+    };
+    syncOrder();
+
+    if (list) {
+        list.addEventListener("click", (e) => {
+            const upBtn = e.target.closest(".st-move-up");
+            const downBtn = e.target.closest(".st-move-down");
+            if (!upBtn && !downBtn) return;
+            const item = e.target.closest("li");
+            if (upBtn && item.previousElementSibling) {
+                list.insertBefore(item, item.previousElementSibling);
+            } else if (downBtn && item.nextElementSibling) {
+                list.insertBefore(item.nextElementSibling, item);
+            }
+            syncOrder();
+        });
+    }
+});
+</script>
+{% endblock %}

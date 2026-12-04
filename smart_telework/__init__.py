@@ -1,0 +1,1 @@
+"""Smart Telework Django project."""

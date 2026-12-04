@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}Rotation hebdomadaire — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Rotation hebdomadaire</h1>
+        <p class="text-muted mb-0">Cycle équitable de priorité pour l'équipe et historique des tours.</p>
+    </div>
+    {% if user.is_admin_role %}
+    <a href="{% url 'telework:admin_dashboard' %}#rotation-config" class="btn btn-outline-primary">
+        <i class="bi bi-sliders me-1"></i>Configurer la rotation
+    </a>
+    {% endif %}
+</div>
+
+{% if not team_ready %}
+<div class="st-card p-4 text-center text-muted">
+    Aucun collaborateur n'est encore inscrit dans la rotation.
+</div>
+{% else %}
+
+<!-- Order Cycle Strip -->
+<div class="st-card mb-4">
+    <div class="st-card-header">
+        <h2 class="h6 fw-bold mb-0">Ordre de rotation configuré (cycle depuis le {{ config.rotation_start_date|date:"d/m/Y" }})</h2>
+    </div>
+    <div class="st-card-body">
+        <div class="d-flex flex-wrap align-items-center gap-3">
+            {% for emp in order %}
+            <div class="d-flex align-items-center gap-2 px-3 py-2 rounded-3 border {% if emp.pk == current_rotation.priority_employee_id %}border-primary bg-primary-subtle{% else %}bg-light{% endif %}">
+                <span class="badge bg-dark rounded-pill">{{ forloop.counter }}</span>
+                <span class="st-avatar st-avatar-sm" style="background-color: {{ emp.color_hex }};">{{ emp.initials }}</span>
+                <span class="fw-semibold">{{ emp.get_display_name }}</span>
+                {% if emp.pk == current_rotation.priority_employee_id %}
+                <span class="badge bg-primary">Cette semaine</span>
+                {% endif %}
+            </div>
+            {% if not forloop.last %}
+            <i class="bi bi-arrow-right text-muted"></i>
+            {% endif %}
+            {% endfor %}
+        </div>
+    </div>
+</div>
+
+<!-- Current & Next summary -->
+<div class="row g-4 mb-4">
+    <div class="col-md-6">
+        <div class="st-card p-4 h-100">
+            <div class="text-muted small mb-1">Semaine en cours (S{{ current_rotation.iso_week }}/{{ current_rotation.iso_year }})</div>
+            <div class="d-flex align-items-center justify-content-between">
+                <div class="d-flex align-items-center gap-3">
+                    <span class="st-avatar" style="background-color: {{ current_rotation.priority_employee.color_hex }};">{{ current_rotation.priority_employee.initials }}</span>
+                    <div>
+                        <div class="h5 fw-bold mb-0">{{ current_rotation.priority_employee.get_display_name }}</div>
+                        <small class="text-muted st-tabular">Lundi {{ current_rotation.week_start_date|date:"d/m/Y" }}</small>
+                    </div>
+                </div>
+                <span class="badge bg-primary-subtle text-primary px-3 py-2">{{ current_status_label }}</span>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <div class="st-card p-4 h-100">
+            <div class="text-muted small mb-1">Prochaine semaine (S{{ next_rotation.iso_week }}/{{ next_rotation.iso_year }})</div>
+            <div class="d-flex align-items-center justify-content-between">
+                <div class="d-flex align-items-center gap-3">
+                    <span class="st-avatar" style="background-color: {{ next_rotation.priority_employee.color_hex }};">{{ next_rotation.priority_employee.initials }}</span>
+                    <div>
+                        <div class="h5 fw-bold mb-0">{{ next_rotation.priority_employee.get_display_name }}</div>
+                        <small class="text-muted st-tabular">Lundi {{ next_rotation.week_start_date|date:"d/m/Y" }}</small>
+                    </div>
+                </div>
+                <span class="badge bg-info-subtle text-info-emphasis px-3 py-2">{{ next_rotation.get_status_display }}</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Future and Past Tables -->
+<div class="row g-4">
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0">Prochains tours planifiés (8 semaines)</h2>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 small">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Semaine</th>
+                            <th>Lundi</th>
+                            <th>Prioritaire</th>
+                            <th>Statut</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for item in future_turns %}
+                        <tr>
+                            <td class="st-tabular fw-semibold">S{{ item.rotation.iso_week }}/{{ item.rotation.iso_year }}</td>
+                            <td class="st-tabular">{{ item.rotation.week_start_date|date:"d/m/Y" }}</td>
+                            <td>
+                                <span class="st-emp-pill" style="background-color: {{ item.rotation.priority_employee.color_hex }};">
+                                    {{ item.rotation.priority_employee.get_display_name }}
+                                </span>
+                            </td>
+                            <td>
+                                <span class="badge bg-light text-dark border">{{ item.effective_status_label }}</span>
+                                {% if item.rotation.is_manual_override %}
+                                <span class="badge bg-warning-subtle text-warning-emphasis">Corrigée</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0">Historique des tours précédents et sautés</h2>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 small">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Semaine</th>
+                            <th>Lundi</th>
+                            <th>Prioritaire</th>
+                            <th>Statut</th>
+                            <th>Note</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for rot in past_turns %}
+                        <tr>
+                            <td class="st-tabular">S{{ rot.iso_week }}/{{ rot.iso_year }}</td>
+                            <td class="st-tabular">{{ rot.week_start_date|date:"d/m/Y" }}</td>
+                            <td>{{ rot.priority_employee.get_display_name }}</td>
+                            <td>
+                                <span class="badge {% if rot.status == 'SKIPPED' %}bg-warning-subtle text-warning-emphasis{% else %}bg-light text-dark border{% endif %}">
+                                    {{ rot.get_status_display }}
+                                </span>
+                            </td>
+                            <td class="text-muted">{{ rot.override_reason|default:rot.release_reason|default:"-" }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="5" class="text-center text-muted py-4">Aucun tour passé enregistré pour le moment.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

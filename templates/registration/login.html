@@ -1,0 +1,29 @@
+{% extends "registration/auth_base.html" %}
+{% block title %}Connexion — Smart Telework{% endblock %}
+{% block auth_subtitle %}Connectez-vous à votre espace personnel{% endblock %}
+{% block auth_content %}
+<form method="post" novalidate>
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+    <div class="alert alert-danger small py-2">
+        {% for err in form.non_field_errors %}{{ err }}{% endfor %}
+    </div>
+    {% endif %}
+    <div class="mb-3">
+        <label class="form-label small fw-semibold" for="{{ form.username.id_for_label }}">{{ form.username.label }}</label>
+        {{ form.username }}
+        {% if form.username.errors %}<div class="text-danger small mt-1">{{ form.username.errors|join:", " }}</div>{% endif %}
+    </div>
+    <div class="mb-3">
+        <div class="d-flex justify-content-between align-items-center">
+            <label class="form-label small fw-semibold mb-1" for="{{ form.password.id_for_label }}">{{ form.password.label }}</label>
+            <a href="{% url 'accounts:password_reset' %}" class="small text-decoration-none">Mot de passe oublié ?</a>
+        </div>
+        {{ form.password }}
+        {% if form.password.errors %}<div class="text-danger small mt-1">{{ form.password.errors|join:", " }}</div>{% endif %}
+    </div>
+    <button type="submit" class="btn btn-primary w-100 fw-semibold py-2 mt-2">
+        <i class="bi bi-box-arrow-in-right me-1"></i>Se connecter
+    </button>
+</form>
+{% endblock %}

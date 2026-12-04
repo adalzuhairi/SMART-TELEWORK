@@ -1,0 +1,872 @@
+import json
+from datetime import date, timedelta
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.tokens import default_token_generator
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
+from django.views.decorators.http import require_POST
+
+from apps.accounts.decorators import admin_required
+from apps.accounts.forms import EmployeeAdminCreateForm, EmployeeAdminUpdateForm
+from apps.accounts.models import Employee
+from apps.audit.models import AuditLog
+from apps.audit.services import record_audit
+from apps.telework.forms import (
+    AbsenceDeclareForm,
+    PublicHolidayForm,
+    RotationConfigurationForm,
+    RotationOverrideForm,
+)
+from apps.telework.models import Absence, PublicHoliday, Reservation, WeeklyRotation
+from apps.telework.services import (
+    AbsenceConflictError,
+    BusinessRuleError,
+    cancel_reservation,
+    create_reservation,
+    declare_absence,
+    ensure_weekly_rotation,
+    get_effective_rotation_status,
+    get_or_create_active_config,
+    get_rotation_order,
+    get_week_overview,
+    override_weekly_rotation,
+    release_priority_manually,
+    update_rotation_configuration,
+)
+from apps.telework.services.export_service import (
+    export_monthly_planning_pdf,
+    export_reservations_excel,
+    export_weekly_planning_pdf,
+)
+from apps.telework.services.time_utils import format_date_fr, get_now, get_today, get_week_start
+
+
+def _parse_week_param(request) -> date:
+    raw = request.GET.get("week", "").strip()
+    if raw:
+        try:
+            return get_week_start(date.fromisoformat(raw))
+        except ValueError:
+            pass
+    return get_week_start(get_today())
+
+
+@login_required
+def dashboard_view(request):
+    """Tableau de bord principal Smart Telework."""
+    now = get_now()
+    today = now.date()
+    current_monday = get_week_start(today)
+
+    team_employees = get_rotation_order()
+    if not team_employees:
+        return render(
+            request,
+            "telework/dashboard.html",
+            {
+                "active_nav": "dashboard",
+                "team_ready": False,
+                "today": today,
+            },
+        )
+
+    overview = get_week_overview(current_monday, now=now)
+    user_week_reservations = [
+        r for r in overview["reservations"] if r.employee_id == request.user.pk
+    ]
+    next_user_reservation = (
+        Reservation.objects.filter(
+            employee=request.user,
+            status=Reservation.Status.CONFIRMED,
+            date__gte=today,
+        )
+        .order_by("date")
+        .first()
+    )
+
+    priority_position = None
+    for idx, emp in enumerate(team_employees, start=1):
+        if emp.pk == request.user.pk:
+            priority_position = idx
+            break
+
+    # Données Chart.js : jours réservés par collaborateur + occupation journalière
+    chart_emp_labels = [emp.get_display_name() for emp in team_employees]
+    chart_emp_counts = [overview["employee_counts"].get(emp.pk, 0) for emp in team_employees]
+    chart_emp_colors = [emp.color_hex for emp in team_employees]
+    chart_day_labels = [f"{d['weekday_name'][:3]} {d['date']:%d/%m}" for d in overview["days"]]
+    chart_day_counts = [d["occupied"] for d in overview["days"]]
+
+    can_release_priority = (
+        not overview["rotation"].is_priority_released
+        and (
+            request.user.pk == overview["rotation"].priority_employee_id
+            or request.user.is_admin_role
+        )
+    )
+
+    remaining_weekly = max(0, overview["weekly_limit"] - len(user_week_reservations))
+    user_can_book_now = (
+        request.user.is_active
+        and remaining_weekly > 0
+        and (
+            overview["rotation"].is_priority_released
+            or request.user.pk == overview["rotation"].priority_employee_id
+        )
+    )
+
+    context = {
+        "active_nav": "dashboard",
+        "team_ready": True,
+        "overview": overview,
+        "today": today,
+        "user_week_reservations": user_week_reservations,
+        "user_booked_dates": {r.date for r in user_week_reservations},
+        "user_booked_count": len(user_week_reservations),
+        "user_remaining_weekly": remaining_weekly,
+        "user_can_book_now": user_can_book_now,
+        "next_user_reservation": next_user_reservation,
+        "priority_position": priority_position,
+        "team_size": len(team_employees),
+        "can_release_priority": can_release_priority,
+        "deadline_iso": overview["deadline_local"].isoformat(),
+        "chart_data_json": json.dumps(
+            {
+                "employeeLabels": chart_emp_labels,
+                "employeeCounts": chart_emp_counts,
+                "employeeColors": chart_emp_colors,
+                "dayLabels": chart_day_labels,
+                "dayCounts": chart_day_counts,
+                "maxDaily": overview["config"].max_employees_per_day,
+                "maxWeekly": overview["weekly_limit"],
+            }
+        ),
+    }
+    return render(request, "telework/dashboard.html", context)
+
+
+@login_required
+def planning_view(request):
+    """Planning hebdomadaire interactif (vue matrice équipe + FullCalendar)."""
+    week_start = _parse_week_param(request)
+    team_employees = get_rotation_order()
+    if not team_employees:
+        messages.info(request, "Configurez d'abord les collaborateurs de l'équipe dans l'administration.")
+        if request.user.is_admin_role:
+            return redirect("telework:admin_dashboard")
+        return redirect("telework:dashboard")
+
+    overview = get_week_overview(week_start)
+    prev_week = week_start - timedelta(days=7)
+    next_week = week_start + timedelta(days=7)
+    current_week = get_week_start(get_today())
+
+    # Matrice collaborateur x jour
+    matrix_rows = []
+    for emp in overview["team_employees"]:
+        cells = []
+        for day_info in overview["days"]:
+            res = next((r for r in day_info["reservations"] if r.employee_id == emp.pk), None)
+            is_absent = any(a.employee_id == emp.pk for a in day_info["absences"])
+            cells.append(
+                {
+                    "day": day_info,
+                    "reservation": res,
+                    "is_absent": is_absent,
+                }
+            )
+        matrix_rows.append(
+            {
+                "employee": emp,
+                "cells": cells,
+                "week_count": overview["employee_counts"].get(emp.pk, 0),
+                "is_priority": emp.pk == overview["rotation"].priority_employee_id,
+            }
+        )
+
+    context = {
+        "active_nav": "planning",
+        "overview": overview,
+        "matrix_rows": matrix_rows,
+        "prev_week": prev_week,
+        "next_week": next_week,
+        "current_week": current_week,
+        "is_current_week": week_start == current_week,
+    }
+    return render(request, "telework/planning.html", context)
+
+
+@login_required
+def reservations_view(request):
+    """Interface de réservation guidée et gestion des réservations personnelles."""
+    now = get_now()
+    today = now.date()
+    week_start = _parse_week_param(request)
+    team_employees = get_rotation_order()
+    if not team_employees:
+        return redirect("telework:dashboard")
+
+    overview = get_week_overview(week_start, now=now)
+    user_week_reservations = [
+        r for r in overview["reservations"] if r.employee_id == request.user.pk
+    ]
+    user_booked_dates = {r.date for r in user_week_reservations}
+    user_absent_dates = {
+        d["date"]
+        for d in overview["days"]
+        if any(a.employee_id == request.user.pk for a in d["absences"])
+    }
+
+    upcoming_reservations = (
+        Reservation.objects.filter(
+            employee=request.user,
+            status=Reservation.Status.CONFIRMED,
+            date__gte=today,
+        )
+        .order_by("date")
+    )
+    past_reservations = (
+        Reservation.objects.filter(employee=request.user)
+        .exclude(status=Reservation.Status.CONFIRMED, date__gte=today)
+        .order_by("-date")[:20]
+    )
+
+    priority_blocks_user = (
+        not overview["rotation"].is_priority_released
+        and request.user.pk != overview["rotation"].priority_employee_id
+    )
+    weekly_limit_reached = len(user_week_reservations) >= overview["weekly_limit"]
+
+    # Enrichit chaque jour avec le statut de réservabilité pour l'utilisateur courant
+    enriched_days = []
+    for d in overview["days"]:
+        reason = ""
+        can_book = True
+        if d["is_past"]:
+            can_book = False
+            reason = "Date passée"
+        elif d["is_blocked"]:
+            can_book = False
+            reason = f"Jour férié ({d['holiday'].name})"
+        elif d["date"] in user_absent_dates:
+            can_book = False
+            reason = "Vous êtes déclaré(e) absent(e)"
+        elif d["date"] in user_booked_dates:
+            can_book = False
+            reason = "Déjà réservé"
+        elif priority_blocks_user:
+            can_book = False
+            reason = f"Priorité active pour {overview['rotation'].priority_employee.get_display_name()}"
+        elif weekly_limit_reached:
+            can_book = False
+            reason = "Limite hebdomadaire atteinte"
+        elif d["is_full"]:
+            can_book = False
+            reason = "Complet"
+
+        user_res = next((r for r in d["reservations"] if r.employee_id == request.user.pk), None)
+        enriched_days.append(
+            {
+                **d,
+                "can_book": can_book,
+                "disabled_reason": reason,
+                "user_reservation": user_res,
+            }
+        )
+
+    context = {
+        "active_nav": "reservations",
+        "overview": overview,
+        "enriched_days": enriched_days,
+        "prev_week": week_start - timedelta(days=7),
+        "next_week": week_start + timedelta(days=7),
+        "current_week": get_week_start(today),
+        "user_booked_count": len(user_week_reservations),
+        "user_remaining_weekly": max(0, overview["weekly_limit"] - len(user_week_reservations)),
+        "priority_blocks_user": priority_blocks_user,
+        "can_release_priority": (
+            not overview["rotation"].is_priority_released
+            and (
+                request.user.pk == overview["rotation"].priority_employee_id
+                or request.user.is_admin_role
+            )
+        ),
+        "upcoming_reservations": upcoming_reservations,
+        "past_reservations": past_reservations,
+    }
+    return render(request, "telework/reservations.html", context)
+
+
+@login_required
+@require_POST
+def create_reservation_action(request):
+    date_str = request.POST.get("date", "")
+    notes = request.POST.get("notes", "")
+    employee_id = request.POST.get("employee_id")
+    next_url = request.POST.get("next") or reverse("telework:reservations")
+
+    try:
+        target_date = date.fromisoformat(date_str)
+    except ValueError:
+        messages.error(request, "Date de réservation invalide.")
+        return redirect(next_url)
+
+    employee = request.user
+    if employee_id and request.user.is_admin_role:
+        employee = get_object_or_404(Employee, pk=employee_id)
+
+    try:
+        res = create_reservation(
+            employee=employee,
+            target_date=target_date,
+            actor=request.user,
+            notes=notes,
+        )
+        messages.success(
+            request,
+            f"Réservation confirmée pour {res.employee.get_display_name()} le {format_date_fr(res.date)}.",
+        )
+    except BusinessRuleError as exc:
+        messages.error(request, exc.message)
+
+    return redirect(next_url)
+
+
+@login_required
+@require_POST
+def cancel_reservation_action(request, pk: int):
+    reason = request.POST.get("reason", "")
+    next_url = request.POST.get("next") or reverse("telework:reservations")
+    try:
+        res = cancel_reservation(reservation_id=pk, actor=request.user, reason=reason)
+        messages.success(
+            request,
+            f"La réservation du {format_date_fr(res.date)} a été annulée.",
+        )
+    except BusinessRuleError as exc:
+        messages.error(request, exc.message)
+    return redirect(next_url)
+
+
+@login_required
+@require_POST
+def release_priority_action(request, week_start: str):
+    next_url = request.POST.get("next") or reverse("telework:dashboard")
+    reason = request.POST.get("reason", "")
+    try:
+        target_week = date.fromisoformat(week_start)
+        release_priority_manually(week_start=target_week, actor=request.user, reason=reason)
+        messages.success(request, "La priorité hebdomadaire a bien été libérée pour toute l'équipe.")
+    except (ValueError, BusinessRuleError) as exc:
+        messages.error(request, getattr(exc, "message", str(exc)))
+    return redirect(next_url)
+
+
+@login_required
+def rotation_view(request):
+    """Page Rotation : ordre actuel, semaine en cours, tours passés, sautés et à venir."""
+    now = get_now()
+    today = now.date()
+    current_monday = get_week_start(today)
+    config = get_or_create_active_config()
+    order = get_rotation_order(config)
+
+    if not order:
+        return render(
+            request,
+            "telework/rotation.html",
+            {"active_nav": "rotation", "team_ready": False, "config": config},
+        )
+
+    current_rotation = ensure_weekly_rotation(current_monday, now=now)
+    next_rotation = ensure_weekly_rotation(current_monday + timedelta(days=7), now=now)
+
+    future_turns = []
+    for offset in range(1, 9):
+        ws = current_monday + timedelta(days=7 * offset)
+        rot = ensure_weekly_rotation(ws, now=now)
+        future_turns.append(
+            {
+                "rotation": rot,
+                "effective_status": get_effective_rotation_status(rot, now=now),
+                "effective_status_label": WeeklyRotation.Status(
+                    get_effective_rotation_status(rot, now=now)
+                ).label,
+            }
+        )
+
+    past_turns = list(
+        WeeklyRotation.objects.filter(week_start_date__lt=current_monday)
+        .select_related("priority_employee", "released_by")
+        .order_by("-week_start_date")[:12]
+    )
+    skipped_turns = list(
+        WeeklyRotation.objects.filter(status=WeeklyRotation.Status.SKIPPED)
+        .select_related("priority_employee")
+        .order_by("-week_start_date")[:12]
+    )
+
+    context = {
+        "active_nav": "rotation",
+        "team_ready": True,
+        "config": config,
+        "order": order,
+        "current_rotation": current_rotation,
+        "current_status_label": WeeklyRotation.Status(
+            get_effective_rotation_status(current_rotation, now=now)
+        ).label,
+        "next_rotation": next_rotation,
+        "future_turns": future_turns,
+        "past_turns": past_turns,
+        "skipped_turns": skipped_turns,
+    }
+    return render(request, "telework/rotation.html", context)
+
+
+@admin_required
+def admin_dashboard_view(request):
+    """Espace complet d'administration Smart Telework."""
+    now = get_now()
+    today = now.date()
+    config = get_or_create_active_config()
+    employees = list(Employee.objects.all().order_by("rotation_order", "display_name", "username"))
+    rotation_employees = get_rotation_order(config)
+    holidays = list(PublicHoliday.objects.all().order_by("date"))
+    absences = list(Absence.objects.select_related("employee", "declared_by").order_by("-start_date")[:20])
+    recent_reservations = list(
+        Reservation.objects.filter(status=Reservation.Status.CONFIRMED, date__gte=today - timedelta(days=7))
+        .select_related("employee")
+        .order_by("date", "employee__display_name")[:30]
+    )
+    upcoming_rotations = [
+        ensure_weekly_rotation(get_week_start(today) + timedelta(days=7 * i), now=now)
+        for i in range(0, 6)
+    ]
+
+    # Liens d'invitation générés dans la session (affichage unique sécurisé)
+    generated_invite = request.session.pop("generated_invite", None)
+    absence_conflict = request.session.pop("absence_conflict", None)
+
+    config_form = RotationConfigurationForm(instance=config)
+    holiday_form = PublicHolidayForm()
+    absence_form = AbsenceDeclareForm()
+    override_form = RotationOverrideForm(
+        initial={"week_start_date": get_week_start(today)}
+    )
+    employee_create_form = EmployeeAdminCreateForm()
+
+    context = {
+        "active_nav": "admin",
+        "config": config,
+        "employees": employees,
+        "rotation_employees": rotation_employees,
+        "holidays": holidays,
+        "absences": absences,
+        "recent_reservations": recent_reservations,
+        "upcoming_rotations": upcoming_rotations,
+        "config_form": config_form,
+        "holiday_form": holiday_form,
+        "absence_form": absence_form,
+        "override_form": override_form,
+        "employee_create_form": employee_create_form,
+        "generated_invite": generated_invite,
+        "absence_conflict": absence_conflict,
+        "today": today,
+    }
+    return render(request, "telework/administration.html", context)
+
+
+def _build_password_setup_link(request, user: Employee) -> str:
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = default_token_generator.make_token(user)
+    path = reverse("accounts:password_reset_confirm", kwargs={"uidb64": uid, "token": token})
+    return request.build_absolute_uri(path)
+
+
+@admin_required
+@require_POST
+def admin_employee_create(request):
+    form = EmployeeAdminCreateForm(request.POST)
+    if form.is_valid():
+        user = form.save(commit=False)
+        raw_pwd = form.cleaned_data.get("initial_password")
+        if raw_pwd:
+            user.set_password(raw_pwd)
+            user.must_change_password = True
+        else:
+            user.set_unusable_password()
+            user.must_change_password = True
+        user.save()
+
+        # Met à jour l'ordre de rotation actif si le collaborateur est inclus dans la rotation
+        if user.is_in_rotation and user.is_active:
+            config = get_or_create_active_config()
+            current_ids = [e.pk for e in get_rotation_order(config)]
+            if user.pk not in current_ids:
+                current_ids.append(user.pk)
+                update_rotation_configuration(
+                    actor=request.user,
+                    rotation_start_date=config.rotation_start_date,
+                    max_days_per_week=config.max_days_per_week,
+                    max_employees_per_day=config.max_employees_per_day,
+                    priority_deadline_weekday=config.priority_deadline_weekday,
+                    priority_deadline_time=config.priority_deadline_time,
+                    ordered_employee_ids=current_ids,
+                )
+
+        record_audit(
+            actor=request.user,
+            action=AuditLog.Action.EMPLOYEE_CREATED,
+            target_type="Employee",
+            target_id=str(user.pk),
+            target_employee=user,
+            new_status="ACTIVE" if user.is_active else "INACTIVE",
+            details=f"Compte collaborateur '{user.username}' ({user.get_display_name()}) créé.",
+        )
+
+        if not raw_pwd:
+            link = _build_password_setup_link(request, user)
+            request.session["generated_invite"] = {
+                "username": user.username,
+                "display_name": user.get_display_name(),
+                "link": link,
+            }
+            messages.success(
+                request,
+                f"Collaborateur {user.get_display_name()} créé. Transmettez-lui son lien unique d'activation ci-dessous.",
+            )
+        else:
+            messages.success(
+                request,
+                f"Collaborateur {user.get_display_name()} créé (changement de mot de passe requis à la première connexion).",
+            )
+    else:
+        for field, errors in form.errors.items():
+            for err in errors:
+                messages.error(request, f"{field} : {err}")
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+def admin_employee_edit(request, pk: int):
+    emp = get_object_or_404(Employee, pk=pk)
+    if request.method == "POST":
+        prev_active = emp.is_active
+        form = EmployeeAdminUpdateForm(request.POST, instance=emp)
+        if form.is_valid():
+            updated = form.save()
+            action = (
+                AuditLog.Action.EMPLOYEE_DEACTIVATED
+                if prev_active and not updated.is_active
+                else AuditLog.Action.EMPLOYEE_UPDATED
+            )
+            record_audit(
+                actor=request.user,
+                action=action,
+                target_type="Employee",
+                target_id=str(updated.pk),
+                target_employee=updated,
+                previous_status="ACTIVE" if prev_active else "INACTIVE",
+                new_status="ACTIVE" if updated.is_active else "INACTIVE",
+                details=f"Profil collaborateur '{updated.username}' mis à jour.",
+            )
+            messages.success(request, f"Collaborateur {updated.get_display_name()} mis à jour.")
+            return redirect("telework:admin_dashboard")
+    else:
+        form = EmployeeAdminUpdateForm(instance=emp)
+    return render(
+        request,
+        "telework/admin_employee_edit.html",
+        {"form": form, "employee": emp, "active_nav": "admin"},
+    )
+
+
+@admin_required
+@require_POST
+def admin_employee_invite_link(request, pk: int):
+    emp = get_object_or_404(Employee, pk=pk)
+    link = _build_password_setup_link(request, emp)
+    request.session["generated_invite"] = {
+        "username": emp.username,
+        "display_name": emp.get_display_name(),
+        "link": link,
+    }
+    messages.info(request, f"Lien unique de définition du mot de passe généré pour {emp.get_display_name()}.")
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_employee_toggle_active(request, pk: int):
+    emp = get_object_or_404(Employee, pk=pk)
+    if emp.pk == request.user.pk:
+        messages.error(request, "Vous ne pouvez pas désactiver votre propre compte administrateur.")
+        return redirect("telework:admin_dashboard")
+    prev_state = emp.is_active
+    emp.is_active = not emp.is_active
+    emp.save(update_fields=["is_active"])
+    record_audit(
+        actor=request.user,
+        action=AuditLog.Action.EMPLOYEE_DEACTIVATED if not emp.is_active else AuditLog.Action.EMPLOYEE_UPDATED,
+        target_type="Employee",
+        target_id=str(emp.pk),
+        target_employee=emp,
+        previous_status="ACTIVE" if prev_state else "INACTIVE",
+        new_status="ACTIVE" if emp.is_active else "INACTIVE",
+        details=f"Compte {'activé' if emp.is_active else 'désactivé'} par l'administrateur.",
+    )
+    messages.success(
+        request,
+        f"Le compte de {emp.get_display_name()} a été {'activé' if emp.is_active else 'désactivé'}.",
+    )
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_update_config(request):
+    config = get_or_create_active_config()
+    form = RotationConfigurationForm(request.POST, instance=config)
+    if form.is_valid():
+        raw_order = request.POST.get("ordered_employee_ids", "").strip()
+        if raw_order:
+            ordered_ids = [int(x) for x in raw_order.split(",") if x.strip().isdigit()]
+        else:
+            ordered_ids = [e.pk for e in get_rotation_order(config)]
+
+        try:
+            update_rotation_configuration(
+                actor=request.user,
+                rotation_start_date=form.cleaned_data["rotation_start_date"],
+                max_days_per_week=form.cleaned_data["max_days_per_week"],
+                max_employees_per_day=form.cleaned_data["max_employees_per_day"],
+                priority_deadline_weekday=int(form.cleaned_data["priority_deadline_weekday"]),
+                priority_deadline_time=form.cleaned_data["priority_deadline_time"],
+                ordered_employee_ids=ordered_ids,
+            )
+            messages.success(
+                request,
+                "Configuration de rotation enregistrée pour les semaines futures (historique préservé).",
+            )
+        except BusinessRuleError as exc:
+            messages.error(request, exc.message)
+    else:
+        for field, errors in form.errors.items():
+            for err in errors:
+                messages.error(request, f"{field} : {err}")
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_override_rotation(request):
+    form = RotationOverrideForm(request.POST)
+    if form.is_valid():
+        try:
+            rot = override_weekly_rotation(
+                actor=request.user,
+                week_start=form.cleaned_data["week_start_date"],
+                new_priority_employee=form.cleaned_data["priority_employee"],
+                new_status=form.cleaned_data["status"],
+                reason=form.cleaned_data["reason"],
+            )
+            messages.success(
+                request,
+                f"Rotation de la semaine du {format_date_fr(rot.week_start_date)} mise à jour ({rot.priority_employee.get_display_name()}).",
+            )
+        except BusinessRuleError as exc:
+            messages.error(request, exc.message)
+    else:
+        for field, errors in form.errors.items():
+            for err in errors:
+                messages.error(request, f"{field} : {err}")
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_declare_absence(request):
+    form = AbsenceDeclareForm(request.POST)
+    if form.is_valid():
+        emp = form.cleaned_data["employee"]
+        start_d = form.cleaned_data["start_date"]
+        end_d = form.cleaned_data["end_date"]
+        reason = form.cleaned_data["reason"]
+        decision = form.cleaned_data.get("existing_reservation_action") or None
+        try:
+            declare_absence(
+                employee=emp,
+                start_date=start_d,
+                end_date=end_d,
+                actor=request.user,
+                reason=reason,
+                existing_reservation_action=decision,
+            )
+            messages.success(
+                request,
+                f"Absence enregistrée pour {emp.get_display_name()} du {format_date_fr(start_d)} au {format_date_fr(end_d)}.",
+            )
+        except AbsenceConflictError as exc:
+            request.session["absence_conflict"] = {
+                "message": exc.message,
+                "employee_id": emp.pk,
+                "employee_name": emp.get_display_name(),
+                "start_date": start_d.isoformat(),
+                "end_date": end_d.isoformat(),
+                "reason": reason,
+                "reservations": [format_date_fr(r.date) for r in exc.existing_reservations],
+            }
+            messages.warning(request, exc.message)
+        except BusinessRuleError as exc:
+            messages.error(request, exc.message)
+    else:
+        for field, errors in form.errors.items():
+            for err in errors:
+                messages.error(request, f"{field} : {err}")
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_cancel_absence(request, pk: int):
+    absence = get_object_or_404(Absence, pk=pk)
+    if absence.is_active:
+        absence.is_active = False
+        absence.save(update_fields=["is_active"])
+        record_audit(
+            actor=request.user,
+            action=AuditLog.Action.ABSENCE_CANCELLED,
+            target_type="Absence",
+            target_id=str(absence.pk),
+            target_employee=absence.employee,
+            target_date=absence.start_date,
+            previous_status="ACTIVE",
+            new_status="CANCELLED",
+            details=f"Absence du {format_date_fr(absence.start_date)} au {format_date_fr(absence.end_date)} annulée.",
+        )
+        messages.success(request, "L'absence a été annulée.")
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_add_holiday(request):
+    form = PublicHolidayForm(request.POST)
+    if form.is_valid():
+        holiday = form.save(commit=False)
+        holiday.created_by = request.user
+        holiday.save()
+        record_audit(
+            actor=request.user,
+            action=AuditLog.Action.HOLIDAY_CREATED,
+            target_type="PublicHoliday",
+            target_id=str(holiday.pk),
+            target_date=holiday.date,
+            new_status="BLOCKING" if holiday.is_blocking else "INFO",
+            details=f"Jour férié ajouté : {holiday.name} ({format_date_fr(holiday.date)}).",
+        )
+        messages.success(request, f"Jour férié '{holiday.name}' ajouté.")
+    else:
+        for field, errors in form.errors.items():
+            for err in errors:
+                messages.error(request, f"{field} : {err}")
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_delete_holiday(request, pk: int):
+    holiday = get_object_or_404(PublicHoliday, pk=pk)
+    name = holiday.name
+    h_date = holiday.date
+    holiday.delete()
+    record_audit(
+        actor=request.user,
+        action=AuditLog.Action.HOLIDAY_DELETED,
+        target_type="PublicHoliday",
+        target_id=str(pk),
+        target_date=h_date,
+        previous_status="ACTIVE",
+        new_status="DELETED",
+        details=f"Jour férié supprimé : {name} ({format_date_fr(h_date)}).",
+    )
+    messages.success(request, f"Jour férié '{name}' supprimé.")
+    return redirect("telework:admin_dashboard")
+
+
+@login_required
+def export_weekly_pdf_view(request):
+    week_start = _parse_week_param(request)
+    pdf_buf = export_weekly_planning_pdf(week_start)
+    record_audit(
+        actor=request.user,
+        action=AuditLog.Action.EXPORT_GENERATED,
+        target_type="PDFWeekly",
+        week_start_date=week_start,
+        details=f"Export PDF hebdomadaire généré pour la semaine du {format_date_fr(week_start)}.",
+    )
+    response = HttpResponse(pdf_buf.getvalue(), content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="planning-hebdo-{week_start:%Y-%m-%d}.pdf"'
+    return response
+
+
+@login_required
+def export_monthly_pdf_view(request):
+    today = get_today()
+    try:
+        year = int(request.GET.get("year", today.year))
+        month = int(request.GET.get("month", today.month))
+        if not (1 <= month <= 12):
+            raise ValueError
+    except ValueError:
+        year, month = today.year, today.month
+
+    pdf_buf = export_monthly_planning_pdf(year, month)
+    record_audit(
+        actor=request.user,
+        action=AuditLog.Action.EXPORT_GENERATED,
+        target_type="PDFMonthly",
+        details=f"Export PDF mensuel généré pour {month:02d}/{year}.",
+    )
+    response = HttpResponse(pdf_buf.getvalue(), content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="planning-mensuel-{year}-{month:02d}.pdf"'
+    return response
+
+
+@login_required
+def export_excel_view(request):
+    date_from_raw = request.GET.get("date_from", "").strip()
+    date_to_raw = request.GET.get("date_to", "").strip()
+    employee_raw = request.GET.get("employee", "").strip()
+    status_raw = request.GET.get("status", "").strip()
+
+    date_from = date.fromisoformat(date_from_raw) if date_from_raw else None
+    date_to = date.fromisoformat(date_to_raw) if date_to_raw else None
+    employee_id = int(employee_raw) if employee_raw.isdigit() else None
+    if not request.user.is_admin_role:
+        employee_id = request.user.pk if employee_id == request.user.pk else None
+
+    excel_buf = export_reservations_excel(
+        date_from=date_from,
+        date_to=date_to,
+        employee_id=employee_id,
+        status=status_raw or None,
+    )
+    record_audit(
+        actor=request.user,
+        action=AuditLog.Action.EXPORT_GENERATED,
+        target_type="ExcelReport",
+        details="Export Excel des réservations et statistiques généré.",
+    )
+    response = HttpResponse(
+        excel_buf.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response["Content-Disposition"] = 'attachment; filename="smart-telework-rapport.xlsx"'
+    return response

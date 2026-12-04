@@ -1,0 +1,266 @@
+:root {
+    --st-sidebar-bg: #0f172a;
+    --st-sidebar-hover: #1e293b;
+    --st-primary: #2563eb;
+    --st-primary-hover: #1d4ed8;
+    --st-canvas: #f8fafc;
+    --st-surface: #ffffff;
+    --st-border: #e2e8f0;
+    --st-text: #0f172a;
+    --st-muted: #64748b;
+    --st-sidebar-width: 260px;
+}
+
+body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--st-canvas);
+    color: var(--st-text);
+    min-height: 100vh;
+}
+
+.st-shell {
+    display: flex;
+    min-height: 100vh;
+}
+
+/* Sidebar */
+.st-sidebar {
+    width: var(--st-sidebar-width);
+    background-color: var(--st-sidebar-bg);
+    color: #cbd5e1;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    z-index: 1030;
+}
+
+.st-brand {
+    padding: 1.35rem 1.25rem;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+    text-decoration: none;
+}
+
+.st-brand-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #2563eb, #3b82f6);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    color: #fff;
+    font-size: 1rem;
+}
+
+.st-nav {
+    padding: 1rem 0.75rem;
+    flex: 1;
+    overflow-y: auto;
+}
+
+.st-nav-link {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.65rem 0.9rem;
+    border-radius: 10px;
+    color: #cbd5e1;
+    text-decoration: none;
+    font-size: 0.925rem;
+    font-weight: 500;
+    margin-bottom: 0.25rem;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.st-nav-link:hover {
+    background-color: var(--st-sidebar-hover);
+    color: #ffffff;
+}
+
+.st-nav-link.active {
+    background-color: var(--st-primary);
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+}
+
+.st-sidebar-footer {
+    padding: 1rem 1.25rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.85rem;
+}
+
+/* Main area */
+.st-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.st-topbar {
+    background-color: var(--st-surface);
+    border-bottom: 1px solid var(--st-border);
+    padding: 0.75rem 1.5rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    position: sticky;
+    top: 0;
+    z-index: 1020;
+}
+
+.st-content {
+    padding: 1.5rem;
+    max-width: 1440px;
+    width: 100%;
+    margin: 0 auto;
+}
+
+/* Cards */
+.st-card {
+    background-color: var(--st-surface);
+    border: 1px solid var(--st-border);
+    border-radius: 14px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.st-card-header {
+    padding: 1rem 1.25rem;
+    border-bottom: 1px solid var(--st-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.st-card-body {
+    padding: 1.25rem;
+}
+
+.st-kpi-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.25rem;
+}
+
+.st-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: 600;
+    font-size: 0.8rem;
+    flex-shrink: 0;
+}
+
+.st-avatar-sm {
+    width: 26px;
+    height: 26px;
+    font-size: 0.7rem;
+}
+
+.st-emp-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.28rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #ffffff;
+}
+
+.st-day-card {
+    border: 1px solid var(--st-border);
+    border-radius: 12px;
+    padding: 1rem;
+    background-color: #ffffff;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+
+.st-day-card.is-today {
+    border-color: var(--st-primary);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.st-day-card.is-holiday {
+    background-color: #fef2f2;
+    border-color: #fecaca;
+}
+
+/* Schedule Matrix Table (Hubstaff / UnSpot inspired) */
+.st-matrix-table th,
+.st-matrix-table td {
+    vertical-align: middle;
+    border-color: var(--st-border);
+}
+
+.st-matrix-slot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.45rem 0.65rem;
+    border-radius: 8px;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.st-tabular {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Status badges */
+.st-badge-status {
+    padding: 0.35rem 0.7rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+/* Auth layout */
+.st-auth-wrapper {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
+    padding: 1.5rem;
+}
+
+.st-auth-card {
+    max-width: 440px;
+    width: 100%;
+    background: #ffffff;
+    border: 1px solid var(--st-border);
+    border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    padding: 2rem;
+}
+
+@media (max-width: 991.98px) {
+    .st-sidebar {
+        display: none;
+    }
+    .st-content {
+        padding: 1rem;
+    }
+}

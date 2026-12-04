@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Historique & Audit — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Historique et journal d'audit</h1>
+        <p class="text-muted mb-0">Traçabilité complète et immuable des réservations, priorités et actions d'administration.</p>
+    </div>
+    <a href="{% url 'telework:export_excel' %}?date_from={{ filters.date_from }}&date_to={{ filters.date_to }}&employee={{ filters.employee }}" class="btn btn-outline-success">
+        <i class="bi bi-file-earmark-excel me-1"></i>Exporter Excel
+    </a>
+</div>
+
+<div class="st-card mb-4">
+    <div class="st-card-body">
+        <form method="get" class="row g-2 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label small fw-semibold">Recherche</label>
+                <input type="text" name="q" value="{{ filters.q }}" class="form-control form-control-sm" placeholder="Nom, détail, motif...">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold">Action</label>
+                <select name="action" class="form-select form-select-sm">
+                    <option value="">Toutes les actions</option>
+                    {% for val, label in action_choices %}
+                    <option value="{{ val }}" {% if filters.action == val %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            {% if user.is_admin_role %}
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold">Collaborateur</label>
+                <select name="employee" class="form-select form-select-sm">
+                    <option value="">Tous</option>
+                    {% for emp in employees %}
+                    <option value="{{ emp.pk }}" {% if filters.employee == emp.pk|stringformat:"s" %}selected{% endif %}>{{ emp.get_display_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            {% endif %}
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold">Du</label>
+                <input type="date" name="date_from" value="{{ filters.date_from }}" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold">Au</label>
+                <input type="date" name="date_to" value="{{ filters.date_to }}" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-1 d-grid">
+                <button type="submit" class="btn btn-primary btn-sm">Filtrer</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="st-card">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Horodatage</th>
+                    <th>Collaborateur</th>
+                    <th>Date concernée</th>
+                    <th>Semaine</th>
+                    <th>Action</th>
+                    <th>Ancien statut</th>
+                    <th>Nouveau statut</th>
+                    <th>Acteur</th>
+                    <th>Détails</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for entry in page_obj %}
+                <tr>
+                    <td class="st-tabular text-nowrap">{{ entry.created_at|date:"d/m/Y H:i" }}</td>
+                    <td>{% if entry.target_employee %}{{ entry.target_employee.get_display_name }}{% else %}-{% endif %}</td>
+                    <td class="st-tabular">{% if entry.target_date %}{{ entry.target_date|date:"d/m/Y" }}{% else %}-{% endif %}</td>
+                    <td class="st-tabular">{% if entry.week_start_date %}{{ entry.week_start_date|date:"d/m/Y" }}{% else %}-{% endif %}</td>
+                    <td><span class="badge bg-light text-dark border">{{ entry.get_action_display }}</span></td>
+                    <td>{{ entry.previous_status|default:"-" }}</td>
+                    <td><strong>{{ entry.new_status|default:"-" }}</strong></td>
+                    <td>{{ entry.actor_username|default:"Système" }}</td>
+                    <td class="text-muted">{{ entry.details|default:"-" }}</td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="9" class="text-center py-4 text-muted">Aucune entrée trouvée pour ces critères.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if page_obj.has_other_pages %}
+    <div class="st-card-body border-top d-flex justify-content-between align-items-center">
+        <span class="small text-muted">Page {{ page_obj.number }} sur {{ page_obj.paginator.num_pages }}</span>
+        <div class="btn-group btn-group-sm">
+            {% if page_obj.has_previous %}
+            <a class="btn btn-outline-secondary" href="?page={{ page_obj.previous_page_number }}&q={{ filters.q }}&action={{ filters.action }}&employee={{ filters.employee }}&date_from={{ filters.date_from }}&date_to={{ filters.date_to }}">Précédent</a>
+            {% endif %}
+            {% if page_obj.has_next %}
+            <a class="btn btn-outline-secondary" href="?page={{ page_obj.next_page_number }}&q={{ filters.q }}&action={{ filters.action }}&employee={{ filters.employee }}&date_from={{ filters.date_from }}&date_to={{ filters.date_to }}">Suivant</a>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Notifications — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Notifications</h1>
+        <p class="text-muted mb-0">Alertes de priorité, confirmations, annulations et absences.</p>
+    </div>
+    <form method="post" action="{% url 'audit:notifications_read_all' %}">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-outline-primary btn-sm">
+            <i class="bi bi-check2-all me-1"></i>Tout marquer comme lu
+        </button>
+    </form>
+</div>
+
+<div class="st-card">
+    <div class="list-group list-group-flush">
+        {% for notif in notifications %}
+        <div class="list-group-item d-flex justify-content-between align-items-start gap-3 py-3 {% if not notif.is_read %}bg-light{% endif %}">
+            <div>
+                <div class="d-flex align-items-center gap-2 mb-1">
+                    {% if not notif.is_read %}<span class="badge bg-primary">Nouveau</span>{% endif %}
+                    <span class="badge bg-light text-dark border">{{ notif.get_category_display }}</span>
+                    <strong>{{ notif.title }}</strong>
+                    <span class="text-muted small st-tabular">· {{ notif.created_at|date:"d/m/Y H:i" }}</span>
+                </div>
+                <p class="mb-0 small text-muted">{{ notif.message }}</p>
+            </div>
+            {% if not notif.is_read %}
+            <form method="post" action="{% url 'audit:notification_read' notif.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm btn-light border">Marquer lue</button>
+            </form>
+            {% endif %}
+        </div>
+        {% empty %}
+        <div class="p-4 text-center text-muted">Vous n'avez aucune notification.</div>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}

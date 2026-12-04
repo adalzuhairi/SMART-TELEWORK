@@ -1,0 +1,37 @@
+databases:
+  - name: smart-telework-db
+    databaseName: smart_telework
+    user: smart_telework
+    plan: free
+
+services:
+  - type: web
+    name: smart-telework
+    runtime: docker
+    plan: free
+    healthCheckPath: /health/
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DEBUG
+        value: "False"
+      - key: DJANGO_SETTINGS_MODULE
+        value: smart_telework.settings.prod
+      - key: DATABASE_URL
+        fromDatabase:
+          name: smart-telework-db
+          property: connectionString
+      - key: ALLOWED_HOSTS
+        value: smart-telework.onrender.com
+      - key: CSRF_TRUSTED_ORIGINS
+        value: https://smart-telework.onrender.com
+      - key: TIME_ZONE
+        value: Europe/Brussels
+      - key: LANGUAGE_CODE
+        value: fr-fr
+      - key: SECURE_SSL_REDIRECT
+        value: "True"
+      - key: SESSION_COOKIE_SECURE
+        value: "True"
+      - key: CSRF_COOKIE_SECURE
+        value: "True"

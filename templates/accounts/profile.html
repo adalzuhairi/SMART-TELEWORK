@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Mon profil — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Mon profil</h1>
+        <p class="text-muted mb-0">Gérez vos informations personnelles et vos préférences de notification.</p>
+    </div>
+    <a href="{% url 'accounts:password_change' %}" class="btn btn-outline-primary">
+        <i class="bi bi-key me-1"></i>Modifier mon mot de passe
+    </a>
+</div>
+
+<div class="row g-4">
+    <div class="col-lg-4">
+        <div class="st-card h-100">
+            <div class="st-card-body text-center py-4">
+                <div class="st-avatar mx-auto mb-3" style="width: 68px; height: 68px; font-size: 1.5rem; background-color: {{ user.color_hex }};">
+                    {{ user.initials }}
+                </div>
+                <h2 class="h5 fw-bold mb-1">{{ user.get_display_name }}</h2>
+                <p class="text-muted small mb-2">@{{ user.username }} · {{ user.get_role_display }}</p>
+                {% if user.job_title %}
+                <span class="badge bg-light text-dark border">{{ user.job_title }}</span>
+                {% endif %}
+                <hr class="my-3">
+                <div class="small text-muted text-start">
+                    <div class="d-flex justify-content-between py-1">
+                        <span>Rotation hebdomadaire</span>
+                        <strong>{% if user.is_in_rotation %}Inclus{% else %}Hors rotation{% endif %}</strong>
+                    </div>
+                    <div class="d-flex justify-content-between py-1">
+                        <span>Position</span>
+                        <strong>{% if user.rotation_order %}#{{ user.rotation_order }}{% else %}-{% endif %}</strong>
+                    </div>
+                    <div class="d-flex justify-content-between py-1">
+                        <span>Couleur planning</span>
+                        <span class="badge" style="background-color: {{ user.color_hex }};">{{ user.color_hex }}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-8">
+        <div class="st-card">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0">Informations du compte</h2>
+            </div>
+            <div class="st-card-body">
+                <form method="post">
+                    {% csrf_token %}
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold" for="{{ form.display_name.id_for_label }}">{{ form.display_name.label }}</label>
+                            {{ form.display_name }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold" for="{{ form.job_title.id_for_label }}">{{ form.job_title.label }}</label>
+                            {{ form.job_title }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold" for="{{ form.first_name.id_for_label }}">{{ form.first_name.label }}</label>
+                            {{ form.first_name }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold" for="{{ form.last_name.id_for_label }}">{{ form.last_name.label }}</label>
+                            {{ form.last_name }}
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small fw-semibold" for="{{ form.email.id_for_label }}">{{ form.email.label }}</label>
+                            {{ form.email }}
+                        </div>
+                        <div class="col-12">
+                            <div class="form-check">
+                                {{ form.email_notifications }}
+                                <label class="form-check-label small" for="{{ form.email_notifications.id_for_label }}">{{ form.email_notifications.label }}</label>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="mt-4">
+                        <button type="submit" class="btn btn-primary fw-semibold">
+                            <i class="bi bi-check-lg me-1"></i>Enregistrer les modifications
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

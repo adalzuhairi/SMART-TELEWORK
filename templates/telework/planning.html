@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}Planning hebdomadaire — Smart Telework{% endblock %}
+{% block extra_css %}
+<link href="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.css" rel="stylesheet">
+{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Planning hebdomadaire</h1>
+        <p class="text-muted mb-0 st-tabular">
+            Semaine {{ overview.iso_week }} · Du {{ overview.week_start|date:"d/m/Y" }} au {{ overview.week_end|date:"d/m/Y" }}
+        </p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <div class="btn-group">
+            <a href="?week={{ prev_week|date:'Y-m-d' }}" class="btn btn-light border">
+                <i class="bi bi-chevron-left"></i> Semaine précédente
+            </a>
+            <a href="?week={{ current_week|date:'Y-m-d' }}" class="btn btn-light border {% if is_current_week %}active fw-semibold{% endif %}">
+                Semaine actuelle
+            </a>
+            <a href="?week={{ next_week|date:'Y-m-d' }}" class="btn btn-light border">
+                Semaine suivante <i class="bi bi-chevron-right"></i>
+            </a>
+        </div>
+        <a href="{% url 'telework:export_weekly_pdf' %}?week={{ overview.week_start|date:'Y-m-d' }}" class="btn btn-outline-secondary">
+            <i class="bi bi-file-earmark-pdf me-1"></i>PDF
+        </a>
+        <a href="{% url 'telework:reservations' %}?week={{ overview.week_start|date:'Y-m-d' }}" class="btn btn-primary">
+            <i class="bi bi-plus-lg me-1"></i>Réserver
+        </a>
+    </div>
+</div>
+
+<!-- Priority status banner -->
+<div class="st-card mb-4 p-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div class="d-flex align-items-center gap-2">
+        <span class="st-avatar st-avatar-sm" style="background-color: {{ overview.rotation.priority_employee.color_hex }};">
+            {{ overview.rotation.priority_employee.initials }}
+        </span>
+        <span class="small">
+            Priorité de la semaine : <strong>{{ overview.rotation.priority_employee.get_display_name }}</strong>
+            · Statut : <span class="badge bg-light text-dark border">{{ overview.effective_status_label }}</span>
+            · Échéance : <span class="st-tabular">{{ overview.deadline_local|date:"d/m/Y H:i" }}</span>
+        </span>
+    </div>
+    <span class="small text-muted st-tabular">
+        Occupation globale : <strong>{{ overview.total_confirmed }} / {{ overview.total_capacity }}</strong> créneaux
+    </span>
+</div>
+
+<!-- Weekly Team Matrix (Lundi - Vendredi) -->
+<div class="st-card mb-4">
+    <div class="st-card-header">
+        <h2 class="h6 fw-bold mb-0">Vue d'équipe (Lundi à Vendredi)</h2>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-bordered st-matrix-table mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th style="min-width: 190px;">Collaborateur</th>
+                    {% for day in overview.days %}
+                    <th class="text-center {% if day.is_today %}table-primary{% endif %}" style="min-width: 150px;">
+                        <div class="fw-bold">{{ day.weekday_name }}</div>
+                        <div class="small text-muted st-tabular">{{ day.date|date:"d/m/Y" }}</div>
+                        {% if day.is_blocked %}
+                        <span class="badge bg-danger mt-1">Férié : {{ day.holiday.name }}</span>
+                        {% elif day.is_full %}
+                        <span class="badge bg-secondary mt-1">Complet ({{ day.occupied }}/{{ day.max_capacity }})</span>
+                        {% else %}
+                        <span class="badge bg-success-subtle text-success mt-1 st-tabular">{{ day.occupied }}/{{ day.max_capacity }} · {{ day.remaining }} libre(s)</span>
+                        {% endif %}
+                    </th>
+                    {% endfor %}
+                    <th class="text-center" style="width: 110px;">Semaine</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in matrix_rows %}
+                <tr>
+                    <td>
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="st-avatar st-avatar-sm" style="background-color: {{ row.employee.color_hex }};">
+                                {{ row.employee.initials }}
+                            </span>
+                            <div>
+                                <div class="fw-semibold small">{{ row.employee.get_display_name }}</div>
+                                {% if row.is_priority %}
+                                <span class="badge bg-primary-subtle text-primary" style="font-size: 0.68rem;">Prioritaire</span>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </td>
+                    {% for cell in row.cells %}
+                    <td class="text-center">
+                        {% if cell.day.is_blocked %}
+                        <div class="st-matrix-slot bg-danger-subtle text-danger">Indisponible</div>
+                        {% elif cell.is_absent %}
+                        <div class="st-matrix-slot bg-warning-subtle text-warning-emphasis">Absent(e)</div>
+                        {% elif cell.reservation %}
+                        <div class="st-matrix-slot text-white" style="background-color: {{ row.employee.color_hex }};">
+                            <i class="bi bi-laptop me-1"></i>Télétravail
+                        </div>
+                        {% else %}
+                        <span class="small text-muted">Bureau</span>
+                        {% endif %}
+                    </td>
+                    {% endfor %}
+                    <td class="text-center fw-bold st-tabular">
+                        {{ row.week_count }} / {{ overview.weekly_limit }}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- FullCalendar Interactive View -->
+<div class="st-card">
+    <div class="st-card-header">
+        <h2 class="h6 fw-bold mb-0">Calendrier interactif mensuel / hebdomadaire</h2>
+        <span class="small text-muted">Cliquez sur une date pour réserver</span>
+    </div>
+    <div class="st-card-body">
+        <div id="stFullCalendar"></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6.1.15/locales/fr.global.min.js"></script>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const calendarEl = document.getElementById("stFullCalendar");
+    if (!calendarEl || typeof FullCalendar === "undefined") return;
+
+    const calendar = new FullCalendar.Calendar(calendarEl, {
+        locale: "fr",
+        firstDay: 1,
+        initialDate: "{{ overview.week_start|date:'Y-m-d' }}",
+        initialView: "dayGridMonth",
+        weekends: false,
+        height: "auto",
+        headerToolbar: {
+            left: "prev,next today",
+            center: "title",
+            right: "dayGridMonth,dayGridWeek"
+        },
+        events: "{% url 'telework:api_calendar_events' %}",
+        dateClick: function(info) {
+            window.location.href = "{% url 'telework:reservations' %}?week=" + info.dateStr;
+        }
+    });
+    calendar.render();
+});
+</script>
+{% endblock %}

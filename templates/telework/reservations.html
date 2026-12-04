@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% block title %}Réservations — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Réserver mes jours de télétravail</h1>
+        <p class="text-muted mb-0 st-tabular">
+            Semaine {{ overview.iso_week }} ({{ overview.week_start|date:"d/m/Y" }} au {{ overview.week_end|date:"d/m/Y" }})
+            · Votre quota : <strong>{{ user_booked_count }} / {{ overview.weekly_limit }}</strong>
+        </p>
+    </div>
+    <div class="btn-group">
+        <a href="?week={{ prev_week|date:'Y-m-d' }}" class="btn btn-light border"><i class="bi bi-chevron-left"></i></a>
+        <a href="?week={{ current_week|date:'Y-m-d' }}" class="btn btn-light border">Semaine actuelle</a>
+        <a href="?week={{ next_week|date:'Y-m-d' }}" class="btn btn-light border"><i class="bi bi-chevron-right"></i></a>
+    </div>
+</div>
+
+{% if priority_blocks_user %}
+<div class="alert alert-warning d-flex align-items-center justify-content-between gap-2 shadow-sm border-0 mb-4">
+    <div>
+        <i class="bi bi-hourglass-split me-2"></i>
+        <strong>Priorité active :</strong> {{ overview.rotation.priority_employee.get_display_name }} bénéficie actuellement de la priorité de réservation jusqu'au <strong class="st-tabular">{{ overview.deadline_local|date:"d/m/Y à H:i" }}</strong>.
+    </div>
+    <span class="badge bg-warning-subtle text-warning-emphasis border">{{ overview.effective_status_label }}</span>
+</div>
+{% elif can_release_priority %}
+<div class="alert alert-info d-flex flex-wrap align-items-center justify-content-between gap-2 shadow-sm border-0 mb-4">
+    <div>
+        <i class="bi bi-stars me-2"></i>
+        <strong>C'est votre tour prioritaire !</strong> Vous pouvez réserver jusqu'à {{ overview.weekly_limit }} jours en exclusivité ou libérer votre priorité pour vos collègues.
+    </div>
+    <form method="post" action="{% url 'telework:release_priority' overview.week_start|date:'Y-m-d' %}" class="m-0">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{% url 'telework:reservations' %}?week={{ overview.week_start|date:'Y-m-d' }}">
+        <button type="button"
+                class="btn btn-sm btn-primary"
+                data-confirm-form
+                data-confirm-title="Libérer la priorité"
+                data-confirm-message="Voulez-vous libérer immédiatement la priorité pour le reste de l'équipe ?"
+                data-confirm-btn="Libérer">
+            <i class="bi bi-unlock me-1"></i>Libérer ma priorité
+        </button>
+    </form>
+</div>
+{% endif %}
+
+<!-- Step-by-step daily booking grid -->
+<div class="row g-3 row-cols-1 row-cols-md-2 row-cols-xl-5 mb-4">
+    {% for day in enriched_days %}
+    <div class="col">
+        <div class="st-day-card {% if day.is_today %}is-today{% endif %} {% if day.is_blocked %}is-holiday{% endif %}">
+            <div>
+                <div class="d-flex justify-content-between align-items-start mb-2">
+                    <div>
+                        <div class="fw-bold">{{ day.weekday_name }}</div>
+                        <div class="small text-muted st-tabular">{{ day.date|date:"d/m/Y" }}</div>
+                    </div>
+                    {% if day.is_blocked %}
+                    <span class="badge bg-danger">Férié</span>
+                    {% elif day.is_full %}
+                    <span class="badge bg-secondary">Complet</span>
+                    {% else %}
+                    <span class="badge bg-success-subtle text-success st-tabular">{{ day.remaining }} place(s)</span>
+                    {% endif %}
+                </div>
+
+                {% if day.is_blocked %}
+                <p class="small text-danger mb-3">{{ day.holiday.name }}</p>
+                {% else %}
+                <div class="progress mb-2" style="height: 6px;">
+                    <div class="progress-bar {% if day.is_full %}bg-secondary{% else %}bg-primary{% endif %}"
+                         style="width: {% widthratio day.occupied day.max_capacity 100 %}%"></div>
+                </div>
+                <div class="small text-muted mb-2 st-tabular">{{ day.occupied }} / {{ day.max_capacity }} collaborateurs</div>
+                <div class="d-flex flex-column gap-1 mb-3">
+                    {% for res in day.reservations %}
+                    <span class="st-emp-pill" style="background-color: {{ res.employee.color_hex }};">
+                        {{ res.employee.get_display_name }}
+                    </span>
+                    {% empty %}
+                    <span class="small text-muted fst-italic">Aucune réservation</span>
+                    {% endfor %}
+                </div>
+                {% endif %}
+            </div>
+
+            <div>
+                {% if day.user_reservation %}
+                <form method="post" action="{% url 'telework:reservation_cancel' day.user_reservation.pk %}" class="m-0">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{% url 'telework:reservations' %}?week={{ overview.week_start|date:'Y-m-d' }}">
+                    <button type="button"
+                            class="btn btn-sm btn-outline-danger w-100"
+                            data-confirm-form
+                            data-confirm-title="Annuler la réservation"
+                            data-confirm-message="Voulez-vous annuler votre réservation du {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }} ?"
+                            data-confirm-btn="Annuler ma réservation"
+                            data-confirm-variant="btn-danger">
+                        <i class="bi bi-x-circle me-1"></i>Annuler
+                    </button>
+                </form>
+                {% elif day.can_book %}
+                <form method="post" action="{% url 'telework:reservation_create' %}" class="m-0">
+                    {% csrf_token %}
+                    <input type="hidden" name="date" value="{{ day.date|date:'Y-m-d' }}">
+                    <input type="hidden" name="next" value="{% url 'telework:reservations' %}?week={{ overview.week_start|date:'Y-m-d' }}">
+                    <button type="button"
+                            class="btn btn-sm btn-primary w-100 fw-semibold"
+                            data-confirm-form
+                            data-confirm-title="Confirmer votre réservation"
+                            data-confirm-message="Confirmez-vous la réservation du {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }} ? ({{ day.remaining }} place(s) restante(s))"
+                            data-confirm-btn="Confirmer la réservation">
+                        <i class="bi bi-check2-circle me-1"></i>Réserver ce jour
+                    </button>
+                </form>
+                {% else %}
+                <button type="button" class="btn btn-sm btn-light border w-100 text-muted" disabled>
+                    {{ day.disabled_reason }}
+                </button>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+<!-- My upcoming & recent reservations -->
+<div class="row g-4">
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0">Mes réservations à venir</h2>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 small">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Date</th>
+                            <th>Semaine</th>
+                            <th>Statut</th>
+                            <th class="text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for res in upcoming_reservations %}
+                        <tr>
+                            <td class="fw-semibold st-tabular">{{ res.date|date:"l d/m/Y"|capfirst }}</td>
+                            <td class="st-tabular">S{{ res.weekly_rotation.iso_week }}/{{ res.weekly_rotation.iso_year }}</td>
+                            <td><span class="badge bg-success-subtle text-success">{{ res.get_status_display }}</span></td>
+                            <td class="text-end">
+                                <form method="post" action="{% url 'telework:reservation_cancel' res.pk %}" class="m-0 d-inline">
+                                    {% csrf_token %}
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-danger"
+                                            data-confirm-form
+                                            data-confirm-title="Annuler cette réservation"
+                                            data-confirm-message="Confirmez-vous l'annulation du {{ res.date|date:'d/m/Y' }} ? Le créneau sera immédiatement libéré."
+                                            data-confirm-btn="Annuler la réservation"
+                                            data-confirm-variant="btn-danger">
+                                        Annuler
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="4" class="text-center text-muted py-4">Aucune réservation à venir.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0">Historique récent de mes réservations</h2>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 small">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Date</th>
+                            <th>Statut</th>
+                            <th>Détail</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for res in past_reservations %}
+                        <tr>
+                            <td class="st-tabular">{{ res.date|date:"d/m/Y" }}</td>
+                            <td>
+                                {% if res.status == 'CONFIRMED' %}
+                                <span class="badge bg-success-subtle text-success">Confirmée</span>
+                                {% else %}
+                                <span class="badge bg-secondary-subtle text-secondary">Annulée</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-muted">{{ res.cancellation_reason|default:"-" }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="3" class="text-center text-muted py-4">Aucun historique disponible.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
