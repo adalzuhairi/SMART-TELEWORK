@@ -13,5 +13,6 @@ staticfiles
 .pytest_cache
 .coverage
 htmlcov
+*.zip
 .vscode
 .idea

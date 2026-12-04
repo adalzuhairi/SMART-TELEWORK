@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from django.db import connection
 from django.http import JsonResponse
 from rest_framework import status
@@ -15,7 +15,7 @@ from apps.telework.services import (
     get_week_overview,
     release_priority_manually,
 )
-from apps.telework.services.time_utils import format_date_fr, get_week_start
+from apps.telework.services.time_utils import format_date_fr, get_today, get_week_start
 
 
 @api_view(["GET"])
@@ -38,8 +38,8 @@ def calendar_events_api(request):
     start_str = request.GET.get("start", "")[:10]
     end_str = request.GET.get("end", "")[:10]
     try:
-        start_date = date.fromisoformat(start_str) if start_str else get_week_start(date.today())
-        end_date = date.fromisoformat(end_str) if end_str else start_date
+        start_date = date.fromisoformat(start_str) if start_str else get_week_start(get_today())
+        end_date = date.fromisoformat(end_str) if end_str else (start_date + timedelta(days=30))
     except ValueError:
         return Response({"detail": "Plage de dates invalide."}, status=status.HTTP_400_BAD_REQUEST)
 

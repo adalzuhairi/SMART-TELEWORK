@@ -1,6 +1,4 @@
-import json
 from datetime import date, timedelta
-from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -9,7 +7,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.encoding import force_bytes
-from django.utils.http import urlsafe_base64_encode
+from django.utils.http import url_has_allowed_host_and_scheme, urlsafe_base64_encode
 from django.views.decorators.http import require_POST
 
 from apps.accounts.decorators import admin_required
@@ -45,6 +43,17 @@ from apps.telework.services.export_service import (
     export_weekly_planning_pdf,
 )
 from apps.telework.services.time_utils import format_date_fr, get_now, get_today, get_week_start
+
+
+def _safe_redirect_target(request, fallback_url_name: str) -> str:
+    raw = (request.POST.get("next") or "").strip()
+    if raw and url_has_allowed_host_and_scheme(
+        raw,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return raw
+    return reverse(fallback_url_name)
 
 
 def _parse_week_param(request) -> date:
@@ -136,17 +145,15 @@ def dashboard_view(request):
         "team_size": len(team_employees),
         "can_release_priority": can_release_priority,
         "deadline_iso": overview["deadline_local"].isoformat(),
-        "chart_data_json": json.dumps(
-            {
-                "employeeLabels": chart_emp_labels,
-                "employeeCounts": chart_emp_counts,
-                "employeeColors": chart_emp_colors,
-                "dayLabels": chart_day_labels,
-                "dayCounts": chart_day_counts,
-                "maxDaily": overview["config"].max_employees_per_day,
-                "maxWeekly": overview["weekly_limit"],
-            }
-        ),
+        "chart_data": {
+            "employeeLabels": chart_emp_labels,
+            "employeeCounts": chart_emp_counts,
+            "employeeColors": chart_emp_colors,
+            "dayLabels": chart_day_labels,
+            "dayCounts": chart_day_counts,
+            "maxDaily": overview["config"].max_employees_per_day,
+            "maxWeekly": overview["weekly_limit"],
+        },
     }
     return render(request, "telework/dashboard.html", context)
 
@@ -309,7 +316,7 @@ def create_reservation_action(request):
     date_str = request.POST.get("date", "")
     notes = request.POST.get("notes", "")
     employee_id = request.POST.get("employee_id")
-    next_url = request.POST.get("next") or reverse("telework:reservations")
+    next_url = _safe_redirect_target(request, "telework:reservations")
 
     try:
         target_date = date.fromisoformat(date_str)
@@ -342,7 +349,7 @@ def create_reservation_action(request):
 @require_POST
 def cancel_reservation_action(request, pk: int):
     reason = request.POST.get("reason", "")
-    next_url = request.POST.get("next") or reverse("telework:reservations")
+    next_url = _safe_redirect_target(request, "telework:reservations")
     try:
         res = cancel_reservation(reservation_id=pk, actor=request.user, reason=reason)
         messages.success(
@@ -357,7 +364,7 @@ def cancel_reservation_action(request, pk: int):
 @login_required
 @require_POST
 def release_priority_action(request, week_start: str):
-    next_url = request.POST.get("next") or reverse("telework:dashboard")
+    next_url = _safe_redirect_target(request, "telework:dashboard")
     reason = request.POST.get("reason", "")
     try:
         target_week = date.fromisoformat(week_start)
@@ -846,8 +853,13 @@ def export_excel_view(request):
     employee_raw = request.GET.get("employee", "").strip()
     status_raw = request.GET.get("status", "").strip()
 
-    date_from = date.fromisoformat(date_from_raw) if date_from_raw else None
-    date_to = date.fromisoformat(date_to_raw) if date_to_raw else None
+    try:
+        date_from = date.fromisoformat(date_from_raw) if date_from_raw else None
+        date_to = date.fromisoformat(date_to_raw) if date_to_raw else None
+    except ValueError:
+        messages.error(request, "Plage de dates invalide pour l'export Excel.")
+        return redirect("audit:history")
+
     employee_id = int(employee_raw) if employee_raw.isdigit() else None
     if not request.user.is_admin_role:
         employee_id = request.user.pk if employee_id == request.user.pk else None
@@ -857,6 +869,7 @@ def export_excel_view(request):
         date_to=date_to,
         employee_id=employee_id,
         status=status_raw or None,
+        requester=request.user,
     )
     record_audit(
         actor=request.user,

@@ -281,10 +281,13 @@
 
 {% block extra_js %}
 {% if team_ready %}
+{{ chart_data|json_script:"stChartData" }}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <script>
 document.addEventListener("DOMContentLoaded", () => {
-    const data = {{ chart_data_json|safe }};
+    const dataEl = document.getElementById("stChartData");
+    if (!dataEl) return;
+    const data = JSON.parse(dataEl.textContent);
     const empCtx = document.getElementById("stEmployeeChart");
     if (empCtx) {
         new Chart(empCtx, {

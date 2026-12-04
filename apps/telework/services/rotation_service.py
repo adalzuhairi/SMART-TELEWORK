@@ -410,13 +410,14 @@ def update_rotation_configuration(
         config.save()
 
         RotationOrderEntry.objects.filter(configuration=config).delete()
+        unique_ordered_ids = list(dict.fromkeys(ordered_employee_ids))
         valid_employees = list(
             Employee.objects.filter(
-                pk__in=ordered_employee_ids, is_active=True, is_in_rotation=True
+                pk__in=unique_ordered_ids, is_active=True, is_in_rotation=True
             )
         )
         emp_by_id = {e.pk: e for e in valid_employees}
-        ordered_employees = [emp_by_id[eid] for eid in ordered_employee_ids if eid in emp_by_id]
+        ordered_employees = [emp_by_id[eid] for eid in unique_ordered_ids if eid in emp_by_id]
         if not ordered_employees:
             raise BusinessRuleError(
                 "NO_ROTATION_EMPLOYEES",

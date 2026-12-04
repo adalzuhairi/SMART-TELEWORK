@@ -26,6 +26,8 @@ media/
 .pytest_cache/
 .coverage
 htmlcov/
+*.zip
+test_db.sqlite3*
 
 # IDE & OS
 .vscode/

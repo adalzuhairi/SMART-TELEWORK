@@ -211,8 +211,11 @@ def export_reservations_excel(
     date_to: date | None = None,
     employee_id: int | None = None,
     status: str | None = None,
+    requester=None,
 ) -> BytesIO:
     """Exporte vers Excel les réservations, statistiques par collaborateur, rotations et occupation."""
+    from django.db.models import Q
+
     wb = Workbook()
     header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True)
@@ -240,6 +243,11 @@ def export_reservations_excel(
     qs = Reservation.objects.select_related("employee", "created_by", "cancelled_by").order_by(
         "-date", "employee__display_name"
     )
+    is_admin = bool(requester and getattr(requester, "is_admin_role", False))
+    if requester is not None and not is_admin:
+        # Un collaborateur voit le planning confirmé de l'équipe et ses propres annulations uniquement
+        qs = qs.filter(Q(status=Reservation.Status.CONFIRMED) | Q(employee=requester))
+
     if date_from:
         qs = qs.filter(date__gte=date_from)
     if date_to:
@@ -252,6 +260,7 @@ def export_reservations_excel(
     reservations = list(qs)
     for res in reservations:
         iso_y, iso_w, _ = res.date.isocalendar()
+        show_private_cancel = is_admin or (requester is not None and res.employee_id == requester.pk)
         ws_res.append(
             [
                 format_date_fr(res.date),
@@ -261,8 +270,8 @@ def export_reservations_excel(
                 res.get_status_display(),
                 res.created_by.get_display_name() if res.created_by else "",
                 res.created_at.strftime("%d/%m/%Y %H:%M"),
-                res.cancelled_by.get_display_name() if res.cancelled_by else "",
-                res.cancellation_reason,
+                res.cancelled_by.get_display_name() if (res.cancelled_by and show_private_cancel) else "",
+                res.cancellation_reason if show_private_cancel else "",
             ]
         )
 

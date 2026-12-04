@@ -3,6 +3,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
 from apps.accounts.models import Employee
@@ -75,8 +76,14 @@ def mark_notification_read(request, pk):
     notif = get_object_or_404(Notification, pk=pk, recipient=request.user)
     notif.is_read = True
     notif.save(update_fields=["is_read"])
-    next_url = request.POST.get("next") or "audit:notifications"
-    return redirect(next_url)
+    raw_next = request.POST.get("next", "")
+    if raw_next and url_has_allowed_host_and_scheme(
+        raw_next,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return redirect(raw_next)
+    return redirect("audit:notifications")
 
 
 @login_required
