@@ -7,21 +7,36 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 
+from apps.accounts.services import bootstrap_initial_admin_from_env
+
 User = get_user_model()
 
 
 class Command(BaseCommand):
     help = (
         "Crée le compte administrateur initial de manière sécurisée sans mot de passe codé en dur. "
-        "Utilise INITIAL_ADMIN_USERNAME et INITIAL_ADMIN_PASSWORD si définis, ou demande interactivement."
+        "Avec --auto, vérifie INITIAL_ADMIN_ENABLED et crée l'administrateur initial de manière idempotente."
     )
 
     def add_arguments(self, parser):
+        parser.add_argument(
+            "--auto",
+            action="store_true",
+            help="Mode démarrage automatique Render/Docker basé sur INITIAL_ADMIN_ENABLED.",
+        )
         parser.add_argument("--username", help="Nom d'utilisateur administrateur")
         parser.add_argument("--display-name", help="Nom affiché")
         parser.add_argument("--email", help="Adresse e-mail (optionnelle)")
 
     def handle(self, *args, **options):
+        if options.get("auto"):
+            result = bootstrap_initial_admin_from_env()
+            if result.created:
+                self.stdout.write(self.style.SUCCESS(result.reason))
+            else:
+                self.stdout.write(result.reason)
+            return
+
         username = (
             options.get("username")
             or os.environ.get("INITIAL_ADMIN_USERNAME", "").strip()
@@ -42,9 +57,11 @@ class Command(BaseCommand):
         if not username:
             raise CommandError("Le nom d'utilisateur ne peut pas être vide.")
 
-        if User.objects.filter(username=username).exists():
+        if User.objects.filter(username=username).exists() or User.objects.filter(
+            is_superuser=True
+        ).exists():
             self.stdout.write(
-                self.style.WARNING(f"L'utilisateur '{username}' existe déjà.")
+                self.style.WARNING("Un compte administrateur ou cet identifiant existe déjà.")
             )
             return
 
@@ -69,7 +86,10 @@ class Command(BaseCommand):
             password=password,
             display_name=display_name or username,
             role=User.Role.ADMIN,
+            is_staff=True,
+            is_superuser=True,
             is_in_rotation=False,
+            must_change_password=True,
         )
         self.stdout.write(
             self.style.SUCCESS(

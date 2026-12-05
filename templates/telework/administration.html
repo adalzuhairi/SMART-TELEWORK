@@ -111,6 +111,10 @@
                     </div>
                 </div>
                 <div class="col-12">
+                    <div class="small text-muted mb-2">
+                        <i class="bi bi-info-circle me-1"></i>
+                        Pour créer un compte <strong>Administrateur</strong> personnel, renseignez une adresse e-mail valide ; les droits complets d'administration et de superutilisateur lui seront attribués.
+                    </div>
                     <button type="submit" class="btn btn-primary btn-sm fw-semibold">Créer le compte</button>
                 </div>
             </form>
@@ -138,7 +142,10 @@
                         </div>
                     </td>
                     <td><code>{{ emp.username }}</code></td>
-                    <td>{{ emp.get_role_display }}</td>
+                    <td>
+                        {{ emp.get_role_display }}
+                        {% if emp.is_superuser %}<span class="badge bg-dark-subtle text-dark border ms-1">Superutilisateur</span>{% endif %}
+                    </td>
                     <td>
                         {% if emp.is_in_rotation %}
                         <span class="badge bg-primary-subtle text-primary">Position #{{ emp.rotation_order|default:"-" }}</span>
@@ -168,7 +175,7 @@
                                     class="btn btn-sm {% if emp.is_active %}btn-outline-danger{% else %}btn-outline-success{% endif %}"
                                     data-confirm-form
                                     data-confirm-title="{% if emp.is_active %}Désactiver le compte{% else %}Activer le compte{% endif %}"
-                                    data-confirm-message="Confirmez-vous cette opération pour {{ emp.get_display_name }} ?"
+                                    data-confirm-message="{% if emp.is_active %}Confirmez-vous la désactivation de {{ emp.get_display_name }} ? Toutes ses sessions actives seront immédiatement fermées et sa connexion sera bloquée.{% else %}Confirmez-vous la réactivation du compte de {{ emp.get_display_name }} ?{% endif %}"
                                     data-confirm-btn="Confirmer"
                                     data-confirm-variant="{% if emp.is_active %}btn-danger{% else %}btn-success{% endif %}">
                                 {% if emp.is_active %}Désactiver{% else %}Activer{% endif %}
@@ -300,6 +307,8 @@
                                 <td>{{ rot.priority_employee.get_display_name }}</td>
                                 <td>{{ rot.get_status_display }}</td>
                             </tr>
+                            {% empty %}
+                            <tr><td colspan="3" class="text-muted text-center py-2">Ajoutez d'abord des collaborateurs inclus dans la rotation.</td></tr>
                             {% endfor %}
                         </tbody>
                     </table>

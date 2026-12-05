@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.tokens import default_token_generator
+from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -13,6 +14,12 @@ from django.views.decorators.http import require_POST
 from apps.accounts.decorators import admin_required
 from apps.accounts.forms import EmployeeAdminCreateForm, EmployeeAdminUpdateForm
 from apps.accounts.models import Employee
+from apps.accounts.services import (
+    AccountRuleError,
+    ensure_not_last_active_superuser_removed,
+    invalidate_user_sessions,
+    toggle_employee_active_status,
+)
 from apps.audit.models import AuditLog
 from apps.audit.services import record_audit
 from apps.telework.forms import (
@@ -451,10 +458,14 @@ def admin_dashboard_view(request):
         .select_related("employee")
         .order_by("date", "employee__display_name")[:30]
     )
-    upcoming_rotations = [
-        ensure_weekly_rotation(get_week_start(today) + timedelta(days=7 * i), now=now)
-        for i in range(0, 6)
-    ]
+    upcoming_rotations = (
+        [
+            ensure_weekly_rotation(get_week_start(today) + timedelta(days=7 * i), now=now)
+            for i in range(0, 6)
+        ]
+        if rotation_employees
+        else []
+    )
 
     # Liens d'invitation générés dans la session (affichage unique sécurisé)
     generated_invite = request.session.pop("generated_invite", None)
@@ -502,6 +513,12 @@ def admin_employee_create(request):
     form = EmployeeAdminCreateForm(request.POST)
     if form.is_valid():
         user = form.save(commit=False)
+        if user.role == Employee.Role.ADMIN:
+            user.is_staff = True
+            user.is_superuser = True
+        else:
+            user.is_staff = False
+            user.is_superuser = False
         raw_pwd = form.cleaned_data.get("initial_password")
         if raw_pwd:
             user.set_password(raw_pwd)
@@ -564,25 +581,72 @@ def admin_employee_create(request):
 def admin_employee_edit(request, pk: int):
     emp = get_object_or_404(Employee, pk=pk)
     if request.method == "POST":
-        prev_active = emp.is_active
         form = EmployeeAdminUpdateForm(request.POST, instance=emp)
         if form.is_valid():
-            updated = form.save()
-            action = (
-                AuditLog.Action.EMPLOYEE_DEACTIVATED
-                if prev_active and not updated.is_active
-                else AuditLog.Action.EMPLOYEE_UPDATED
-            )
-            record_audit(
-                actor=request.user,
-                action=action,
-                target_type="Employee",
-                target_id=str(updated.pk),
-                target_employee=updated,
-                previous_status="ACTIVE" if prev_active else "INACTIVE",
-                new_status="ACTIVE" if updated.is_active else "INACTIVE",
-                details=f"Profil collaborateur '{updated.username}' mis à jour.",
-            )
+            try:
+                with transaction.atomic():
+                    locked_emp = Employee.objects.select_for_update().get(pk=emp.pk)
+                    prev_active = locked_emp.is_active
+                    prev_superuser = locked_emp.is_superuser
+                    form = EmployeeAdminUpdateForm(request.POST, instance=locked_emp)
+                    if not form.is_valid():
+                        raise AccountRuleError("INVALID_FORM", "Données du formulaire invalides.")
+
+                    updated = form.save(commit=False)
+                    if updated.role == Employee.Role.ADMIN:
+                        if not (updated.email or "").strip():
+                            raise AccountRuleError(
+                                "ADMIN_EMAIL_REQUIRED",
+                                "Une adresse e-mail personnelle est requise pour un compte administrateur.",
+                            )
+                        updated.is_staff = True
+                        updated.is_superuser = True
+                    else:
+                        updated.is_staff = False
+                        updated.is_superuser = False
+
+                    ensure_not_last_active_superuser_removed(
+                        locked_emp,
+                        new_is_active=updated.is_active,
+                        new_is_superuser=updated.is_superuser,
+                        was_active_superuser=(prev_active and prev_superuser),
+                    )
+                    updated.save()
+
+                    sessions_removed = 0
+                    if prev_active and not updated.is_active:
+                        sessions_removed = invalidate_user_sessions(updated)
+
+                    action = (
+                        AuditLog.Action.EMPLOYEE_DEACTIVATED
+                        if prev_active and not updated.is_active
+                        else AuditLog.Action.EMPLOYEE_UPDATED
+                    )
+                    record_audit(
+                        actor=request.user,
+                        action=action,
+                        target_type="Employee",
+                        target_id=str(updated.pk),
+                        target_employee=updated,
+                        previous_status="ACTIVE" if prev_active else "INACTIVE",
+                        new_status="ACTIVE" if updated.is_active else "INACTIVE",
+                        details=(
+                            f"Profil collaborateur '{updated.username}' mis à jour."
+                            + (
+                                f" ({sessions_removed} session(s) invalidée(s))."
+                                if prev_active and not updated.is_active
+                                else ""
+                            )
+                        ),
+                    )
+            except AccountRuleError as exc:
+                messages.error(request, exc.message)
+                return render(
+                    request,
+                    "telework/admin_employee_edit.html",
+                    {"form": form, "employee": emp, "active_nav": "admin"},
+                )
+
             messages.success(request, f"Collaborateur {updated.get_display_name()} mis à jour.")
             return redirect("telework:admin_dashboard")
     else:
@@ -612,26 +676,14 @@ def admin_employee_invite_link(request, pk: int):
 @require_POST
 def admin_employee_toggle_active(request, pk: int):
     emp = get_object_or_404(Employee, pk=pk)
-    if emp.pk == request.user.pk:
-        messages.error(request, "Vous ne pouvez pas désactiver votre propre compte administrateur.")
-        return redirect("telework:admin_dashboard")
-    prev_state = emp.is_active
-    emp.is_active = not emp.is_active
-    emp.save(update_fields=["is_active"])
-    record_audit(
-        actor=request.user,
-        action=AuditLog.Action.EMPLOYEE_DEACTIVATED if not emp.is_active else AuditLog.Action.EMPLOYEE_UPDATED,
-        target_type="Employee",
-        target_id=str(emp.pk),
-        target_employee=emp,
-        previous_status="ACTIVE" if prev_state else "INACTIVE",
-        new_status="ACTIVE" if emp.is_active else "INACTIVE",
-        details=f"Compte {'activé' if emp.is_active else 'désactivé'} par l'administrateur.",
-    )
-    messages.success(
-        request,
-        f"Le compte de {emp.get_display_name()} a été {'activé' if emp.is_active else 'désactivé'}.",
-    )
+    try:
+        updated = toggle_employee_active_status(target_user=emp, actor=request.user)
+        messages.success(
+            request,
+            f"Le compte de {updated.get_display_name()} a été {'activé' if updated.is_active else 'désactivé'}.",
+        )
+    except AccountRuleError as exc:
+        messages.error(request, exc.message)
     return redirect("telework:admin_dashboard")
 
 

@@ -71,6 +71,26 @@ class FrenchSetPasswordForm(BootstrapFormMixin, SetPasswordForm):
         self._apply_bootstrap_classes()
 
 
+class FirstLoginPersonalInfoForm(BootstrapFormMixin, forms.ModelForm):
+    """Informations personnelles complétées lors de la première connexion sécurisée."""
+
+    class Meta:
+        model = Employee
+        fields = ["display_name", "first_name", "last_name", "email"]
+        labels = {
+            "display_name": "Nom affiché",
+            "first_name": "Prénom",
+            "last_name": "Nom",
+            "email": "Adresse e-mail",
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if getattr(self.instance, "is_admin_role", False):
+            self.fields["email"].required = True
+        self._apply_bootstrap_classes()
+
+
 class EmployeeProfileForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Employee
@@ -150,6 +170,17 @@ class EmployeeAdminCreateForm(BootstrapFormMixin, forms.ModelForm):
         if pwd:
             validate_password(pwd)
         return pwd
+
+    def clean(self):
+        cleaned = super().clean()
+        role = cleaned.get("role")
+        email = (cleaned.get("email") or "").strip()
+        if role == Employee.Role.ADMIN and not email:
+            self.add_error(
+                "email",
+                "Une adresse e-mail personnelle est requise pour un compte administrateur.",
+            )
+        return cleaned
 
 
 class EmployeeAdminUpdateForm(BootstrapFormMixin, forms.ModelForm):

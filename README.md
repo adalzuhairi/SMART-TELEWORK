@@ -180,17 +180,23 @@ git push -u origin main
    - `SECURE_SSL_REDIRECT` : `True`
    - `SESSION_COOKIE_SECURE` : `True`
    - `CSRF_COOKIE_SECURE` : `True`
-5. **Déployer** : lancez le déploiement. L'entrypoint Docker exécute automatiquement `python manage.py migrate --noinput`, `collectstatic --noinput` et démarre Gunicorn.
-6. **Créer l'administrateur initial** :
-   - Ouvrez l'onglet **Shell** du Web Service sur Render et exécutez :
-     ```bash
-     python manage.py create_initial_admin
-     ```
-7. **Configurer les 4 comptes collaborateurs (Adem, Ahmed, Julien, Karim)** :
-   - Connectez-vous en tant qu'administrateur sur `https://<votre-app>.onrender.com`.
-   - Ouvrez **Administration → Ajouter un collaborateur**.
-   - Créez successivement **Adem** (position 1), **Ahmed** (position 2), **Julien** (position 3) et **Karim** (position 4).
-   - Laissez le mot de passe temporaire vide pour générer un **lien unique d'activation** à transmettre à chaque collaborateur afin qu'il choisisse son propre mot de passe.
+5. **Déployer avec création automatique du premier administrateur (compatible plan gratuit Render sans Shell)** :
+   Ajoutez temporairement ces variables d'environnement dans Render :
+   - `INITIAL_ADMIN_ENABLED=True`
+   - `INITIAL_ADMIN_USERNAME` (ex. `setup-admin`, évitez `admin`)
+   - `INITIAL_ADMIN_EMAIL` (votre e-mail ou un e-mail technique)
+   - `INITIAL_ADMIN_PASSWORD` (mot de passe fort conforme aux règles Django, 8+ caractères non triviaux)
+
+   L'entrypoint Docker exécute automatiquement `migrate --noinput`, `create_initial_admin --auto` (uniquement s'il n'existe aucun administrateur/superutilisateur en base), `collectstatic --noinput` et lance Gunicorn.
+
+   *(En local avec accès terminal, vous pouvez également exécuter `python manage.py create_initial_admin`.)*
+
+6. **Première connexion, création du compte personnel et désactivation du compte initial** :
+   - Connectez-vous avec le compte initial : l'application vous impose immédiatement de définir un nouveau mot de passe et de compléter vos informations personnelles, puis vous redirige vers **Administration**.
+   - Dans **Administration → Ajouter un collaborateur**, créez votre **compte administrateur personnel** (nom d'utilisateur personnel, **adresse e-mail personnelle requise**, rôle **Administrateur**).
+   - Déconnectez-vous du compte initial, connectez-vous avec votre nouveau compte personnel, puis **désactivez le compte initial** dans **Administration** (ses sessions actives sont révoquées et la connexion est bloquée).
+   - Dans Render, passez `INITIAL_ADMIN_ENABLED=False` (ou supprimez les variables `INITIAL_ADMIN_*`).
+7. **Créer les 4 comptes collaborateurs** : depuis votre compte administrateur personnel, ouvrez **Administration → Ajouter un collaborateur**, créez **Adem**, **Ahmed**, **Julien** et **Karim** (en laissant le mot de passe vide pour générer leur lien unique d'activation personnelle).
 8. **Vérifier le bon fonctionnement en production** :
    - Vérifiez `https://<votre-app>.onrender.com/health/` (doit renvoyer `{"status": "ok", "database": "connected"}`).
    - Connectez-vous avec chacun des 4 comptes, testez une réservation, l'aperçu du planning et un export PDF.

@@ -4,6 +4,9 @@ set -eu
 echo "Application des migrations PostgreSQL..."
 python manage.py migrate --noinput
 
+echo "Vérification de l'administrateur initial..."
+python manage.py create_initial_admin --auto
+
 echo "Collecte des fichiers statiques..."
 python manage.py collectstatic --noinput
 
