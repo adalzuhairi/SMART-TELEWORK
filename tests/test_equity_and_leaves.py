@@ -17,6 +17,7 @@ from apps.telework.services import (
     rank_candidates_for_date,
     release_priority_manually,
     resolve_slot_contention,
+    settle_pending_reservations_for_date,
     update_own_leave,
 )
 from apps.telework.services.time_utils import BRUSSELS_TZ
@@ -120,8 +121,9 @@ def test_equity_05_lower_priority_still_books_available_slot(team_setup):
     create_reservation(employee=adem, target_date=thursday, actor=adem)
     create_reservation(employee=julien, target_date=thursday, actor=julien)
 
-    # Il reste 1 place sur 3 -> Ahmed (bien que moins prioritaire) peut la réserver
-    res_ahmed = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed)
+    # Il reste 1 place sur 3 -> après l'heure d'arbitrage, Ahmed (bien que moins prioritaire) peut la réserver immédiatement
+    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+    res_ahmed = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_post_cutoff)
     assert res_ahmed.status == Reservation.Status.CONFIRMED
 
 
@@ -144,8 +146,9 @@ def test_equity_06_07_last_slot_contention_and_capacity_cap(team_setup):
     create_reservation(employee=adem, target_date=thursday, actor=adem)
     create_reservation(employee=julien, target_date=thursday, actor=julien)
 
-    # Ahmed et Karim demandent tous deux la dernière place -> Karim l'emporte par équité
-    outcome = resolve_slot_contention(target_date=thursday, candidates=[ahmed, karim])
+    # Ahmed et Karim demandent tous deux la dernière place après clôture d'arbitrage -> Karim l'emporte par équité
+    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+    outcome = resolve_slot_contention(target_date=thursday, candidates=[ahmed, karim], now=now_post_cutoff)
     assert len(outcome["allocated"]) == 1
     assert outcome["allocated"][0]["employee"] == karim
     assert len(outcome["rejected"]) == 1
@@ -469,3 +472,271 @@ def test_role_change_to_admin_and_remove_button_updates_rotation_order(client, t
     ahmed.refresh_from_db()
     assert ahmed.is_in_rotation is False
     assert not RotationOrderEntry.objects.filter(employee=ahmed).exists()
+
+
+# =========================================================================
+# TESTS FILE D'ARBITRAGE PENDING (CHOIX A)
+# =========================================================================
+
+@pytest.mark.django_db
+def test_arbitration_two_slots_confirmed_third_pending_and_single_candidate_wins(team_setup):
+    """
+    - Jusqu'à 2/3 places occupées : confirmation immédiate.
+    - 3e place avant l'échéance (J-1 14:00) : statut PENDING.
+    - Un seul candidat PENDING (même avec priorité réduite) obtient la place à l'échéance.
+    """
+    adem = team_setup["adem"]
+    ahmed = team_setup["ahmed"]
+    julien = team_setup["julien"]
+    w1 = team_setup["week1_monday"]
+    prev_w = w1 - timedelta(days=7)
+    rot_prev = _create_past_rotation(prev_w, adem)
+    _seed_past_confirmed(ahmed, prev_w + timedelta(days=3), rot_prev)
+
+    thursday = w1 + timedelta(days=3)
+    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(thursday - timedelta(days=1), time(10, 0), tzinfo=BRUSSELS_TZ)
+    now_after = datetime.combine(thursday - timedelta(days=1), time(14, 1), tzinfo=BRUSSELS_TZ)
+
+    release_priority_manually(week_start=w1, actor=adem, now=now_mon)
+    r1 = create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_before)
+    r2 = create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_before)
+    assert r1.status == Reservation.Status.CONFIRMED
+    assert r2.status == Reservation.Status.CONFIRMED
+
+    # 3e demande avant échéance -> PENDING même si Ahmed est seul demandeur
+    r3 = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_before)
+    assert r3.status == Reservation.Status.PENDING
+    assert Reservation.objects.filter(date=thursday, status=Reservation.Status.CONFIRMED).count() == 2
+
+    # À l'échéance, seul candidat éligible -> confirmé même avec historique plus élevé
+    outcome = settle_pending_reservations_for_date(thursday, now=now_after)
+    assert outcome["settled"] is True
+    assert len(outcome["promoted"]) == 1
+    r3.refresh_from_db()
+    assert r3.status == Reservation.Status.CONFIRMED
+
+
+@pytest.mark.django_db
+def test_arbitration_sequential_candidates_best_equity_wins(team_setup):
+    """
+    En séquentiel avant clôture : un collaborateur moins prioritaire qui réserve en premier
+    ne vole pas la dernière place si un collègue plus prioritaire la demande aussi avant J-1 14:00.
+    """
+    adem = team_setup["adem"]
+    ahmed = team_setup["ahmed"]
+    julien = team_setup["julien"]
+    karim = team_setup["karim"]
+    w1 = team_setup["week1_monday"]
+    prev_w = w1 - timedelta(days=7)
+    rot_prev = _create_past_rotation(prev_w, adem)
+
+    # Ahmed a déjà eu jeudi la semaine passée -> moins prioritaire que Karim
+    _seed_past_confirmed(ahmed, prev_w + timedelta(days=3), rot_prev)
+
+    thursday = w1 + timedelta(days=3)
+    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_t1 = datetime.combine(thursday - timedelta(days=2), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_t2 = datetime.combine(thursday - timedelta(days=1), time(11, 30), tzinfo=BRUSSELS_TZ)
+    now_after = datetime.combine(thursday - timedelta(days=1), time(14, 0), tzinfo=BRUSSELS_TZ)
+
+    release_priority_manually(week_start=w1, actor=adem, now=now_mon)
+    r_adem = create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_t1)
+    r_julien = create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_t1)
+
+    # Ahmed clique en premier à t1 -> PENDING ; Karim clique plus tard à t2 -> PENDING
+    r_ahmed = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_t1)
+    r_karim = create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_t2)
+    assert r_ahmed.status == Reservation.Status.PENDING
+    assert r_karim.status == Reservation.Status.PENDING
+
+    outcome = settle_pending_reservations_for_date(thursday, now=now_after)
+    assert len(outcome["promoted"]) == 1
+    assert len(outcome["rejected"]) == 1
+
+    r_adem.refresh_from_db()
+    r_julien.refresh_from_db()
+    r_karim.refresh_from_db()
+    r_ahmed.refresh_from_db()
+
+    # Aucune réservation CONFIRMED existante supprimée
+    assert r_adem.status == Reservation.Status.CONFIRMED
+    assert r_julien.status == Reservation.Status.CONFIRMED
+    # Karim gagne l'arbitrage par équité, Ahmed est annulé
+    assert r_karim.status == Reservation.Status.CONFIRMED
+    assert r_ahmed.status == Reservation.Status.CANCELLED
+    assert AuditLog.objects.filter(
+        action=AuditLog.Action.ARBITRATION_PROMOTED, target_employee=karim, target_date=thursday
+    ).exists()
+    assert AuditLog.objects.filter(
+        action=AuditLog.Action.ARBITRATION_REJECTED, target_employee=ahmed, target_date=thursday
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_arbitration_skips_ineligible_winner_by_leave_or_quota(team_setup):
+    """
+    L'éligibilité est recalculée au moment de l'arbitrage :
+    - Si le candidat le mieux classé a posé un congé incompatible ou atteint son quota entretemps,
+      il est écarté et le candidat éligible suivant obtient la place.
+    """
+    adem = team_setup["adem"]
+    ahmed = team_setup["ahmed"]
+    julien = team_setup["julien"]
+    karim = team_setup["karim"]
+    w1 = team_setup["week1_monday"]
+    prev_w = w1 - timedelta(days=7)
+    rot_prev = _create_past_rotation(prev_w, adem)
+    _seed_past_confirmed(ahmed, prev_w + timedelta(days=3), rot_prev)
+
+    thursday = w1 + timedelta(days=3)
+    friday = w1 + timedelta(days=4)
+    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(thursday - timedelta(days=1), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_after = datetime.combine(thursday - timedelta(days=1), time(14, 0), tzinfo=BRUSSELS_TZ)
+
+    release_priority_manually(week_start=w1, actor=adem, now=now_mon)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_before)
+    create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_before)
+
+    # Karim (mieux classé) et Ahmed demandent jeudi -> tous deux PENDING
+    r_karim = create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_before)
+    r_ahmed = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_before)
+
+    # Entretemps, Karim pose un congé vendredi (rendant jeudi adjacent et interdit)
+    declare_own_leave(employee=karim, start_date=friday, end_date=friday, actor=karim, now=now_before)
+
+    outcome = settle_pending_reservations_for_date(thursday, now=now_after)
+    assert outcome["settled"] is True
+    r_karim.refresh_from_db()
+    r_ahmed.refresh_from_db()
+    assert r_karim.status == Reservation.Status.CANCELLED
+    assert r_ahmed.status == Reservation.Status.CONFIRMED
+
+
+@pytest.mark.django_db
+def test_arbitration_skips_candidate_who_exhausted_weekly_quota_meanwhile(team_setup):
+    """Un candidat PENDING ayant atteint ses 2 jours confirmés sur d'autres jours est écarté à l'arbitrage."""
+    adem = team_setup["adem"]
+    ahmed = team_setup["ahmed"]
+    julien = team_setup["julien"]
+    karim = team_setup["karim"]
+    w1 = team_setup["week1_monday"]
+    thursday = w1 + timedelta(days=3)
+    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(thursday - timedelta(days=1), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_after = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+
+    release_priority_manually(week_start=w1, actor=adem, now=now_mon)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_before)
+    create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_before)
+
+    r_karim = create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_before)
+    r_ahmed = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_before)
+
+    # Karim confirme ensuite lundi et mardi (quota 2/2 atteint avant l'arbitrage de jeudi)
+    create_reservation(employee=karim, target_date=w1, actor=karim, now=now_mon)
+    create_reservation(employee=karim, target_date=w1 + timedelta(days=1), actor=karim, now=now_mon)
+
+    settle_pending_reservations_for_date(thursday, now=now_after)
+    r_karim.refresh_from_db()
+    r_ahmed.refresh_from_db()
+    assert r_karim.status == Reservation.Status.CANCELLED
+    assert r_ahmed.status == Reservation.Status.CONFIRMED
+
+
+@pytest.mark.django_db
+def test_arbitration_withdraw_own_pending_and_admin_cutoff_config(team_setup):
+    """
+    - Un collaborateur peut retirer sa propre demande PENDING, mais pas celle d'un collègue.
+    - L'administrateur peut configurer l'échéance d'arbitrage (J-N, heure Bruxelles).
+    """
+    admin = team_setup["admin"]
+    adem = team_setup["adem"]
+    ahmed = team_setup["ahmed"]
+    julien = team_setup["julien"]
+    karim = team_setup["karim"]
+    w1 = team_setup["week1_monday"]
+    thursday = w1 + timedelta(days=3)
+    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(thursday - timedelta(days=1), time(10, 0), tzinfo=BRUSSELS_TZ)
+
+    release_priority_manually(week_start=w1, actor=adem, now=now_mon)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_before)
+    create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_before)
+    r_ahmed = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_before)
+    assert r_ahmed.status == Reservation.Status.PENDING
+
+    # Karim ne peut pas retirer la demande PENDING d'Ahmed
+    with pytest.raises(BusinessRuleError) as exc:
+        cancel_reservation(reservation_id=r_ahmed.pk, actor=karim)
+    assert exc.value.code == "UNAUTHORIZED"
+
+    # Ahmed retire sa propre demande PENDING
+    cancelled = cancel_reservation(reservation_id=r_ahmed.pk, actor=ahmed, reason="Changement d'organisation")
+    assert cancelled.status == Reservation.Status.CANCELLED
+
+    # L'administrateur reconfigure l'arbitrage à J-1 10:00 -> à 10:05 le lendemain J-1, confirmation immédiate
+    from apps.telework.services import update_rotation_configuration
+
+    update_rotation_configuration(
+        actor=admin,
+        rotation_start_date=w1,
+        max_days_per_week=2,
+        max_employees_per_day=3,
+        priority_deadline_weekday=0,
+        priority_deadline_time=time(12, 0),
+        ordered_employee_ids=[adem.pk, ahmed.pk, julien.pk, karim.pk],
+        arbitration_days_before=1,
+        arbitration_cutoff_time=time(10, 0),
+        now=datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ),
+    )
+    now_1005 = datetime.combine(thursday - timedelta(days=1), time(10, 5), tzinfo=BRUSSELS_TZ)
+    r_karim = create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_1005)
+    assert r_karim.status == Reservation.Status.CONFIRMED
+
+
+@pytest.mark.django_db
+def test_arbitration_ui_and_api_pending_flow(client, team_setup):
+    """Vérifie le parcours HTTP + API DRF pour une demande PENDING avant échéance et son retrait."""
+    adem = team_setup["adem"]
+    ahmed = team_setup["ahmed"]
+    julien = team_setup["julien"]
+    karim = team_setup["karim"]
+    w1 = team_setup["week1_monday"]
+    thursday = w1 + timedelta(days=3)
+
+    release_priority_manually(week_start=w1, actor=adem)
+    create_reservation(employee=adem, target_date=thursday, actor=adem)
+    create_reservation(employee=julien, target_date=thursday, actor=julien)
+
+    # API DRF : Ahmed demande la 3e place avant clôture -> statut PENDING
+    client.force_login(ahmed)
+    api_resp = client.post(
+        reverse("telework:api_reservation_create"),
+        data={"date": thursday.isoformat()},
+        content_type="application/json",
+    )
+    assert api_resp.status_code == 201
+    payload = api_resp.json()
+    assert payload["status"] == Reservation.Status.PENDING
+    assert payload["arbitration_cutoff_at"] is not None
+
+    # Vue /reservations/ + /planning/ rendent sans erreur avec PENDING affiché
+    res_page = client.get(f"{reverse('telework:reservations')}?week={w1.isoformat()}")
+    assert res_page.status_code == 200
+    assert "En attente" in res_page.content.decode("utf-8")
+
+    plan_page = client.get(f"{reverse('telework:planning')}?week={w1.isoformat()}")
+    assert plan_page.status_code == 200
+
+    # Vue HTML POST : Karim soumet aussi une demande PENDING
+    client.force_login(karim)
+    post_resp = client.post(
+        reverse("telework:reservation_create"),
+        data={"date": thursday.isoformat()},
+    )
+    assert post_resp.status_code == 302
+    assert Reservation.objects.filter(
+        employee=karim, date=thursday, status=Reservation.Status.PENDING
+    ).exists()

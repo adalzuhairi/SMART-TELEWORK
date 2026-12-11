@@ -14,6 +14,8 @@ class RotationConfigurationForm(BootstrapFormMixin, forms.ModelForm):
             "max_employees_per_day",
             "priority_deadline_weekday",
             "priority_deadline_time",
+            "arbitration_days_before",
+            "arbitration_cutoff_time",
         ]
         labels = {
             "rotation_start_date": "Date de début de rotation (lundi)",
@@ -21,10 +23,13 @@ class RotationConfigurationForm(BootstrapFormMixin, forms.ModelForm):
             "max_employees_per_day": "Capacité maximale / jour",
             "priority_deadline_weekday": "Jour limite de priorité",
             "priority_deadline_time": "Heure limite de priorité (Europe/Brussels)",
+            "arbitration_days_before": "Clôture arbitrage (J-N jours avant)",
+            "arbitration_cutoff_time": "Heure limite d'arbitrage (Europe/Brussels)",
         }
         widgets = {
             "rotation_start_date": forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
             "priority_deadline_time": forms.TimeInput(format="%H:%M", attrs={"type": "time"}),
+            "arbitration_cutoff_time": forms.TimeInput(format="%H:%M", attrs={"type": "time"}),
         }
 
     def __init__(self, *args, **kwargs):

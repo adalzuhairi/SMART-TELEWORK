@@ -57,16 +57,18 @@ def test_03_daily_capacity_enforced(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
+    # Après clôture d'arbitrage (J-1 14h05), la 3e réservation est confirmée immédiatement et la 4e bloquée
+    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
     # Adem (prioritaire) libère d'abord la priorité après 1 réservation le jeudi
     create_reservation(employee=adem, target_date=thursday, actor=adem)
     release_priority_manually(week_start=w1, actor=adem)
 
-    create_reservation(employee=ahmed, target_date=thursday, actor=ahmed)
-    create_reservation(employee=julien, target_date=thursday, actor=julien)
+    create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_post_cutoff)
+    create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_post_cutoff)
 
     with pytest.raises(BusinessRuleError) as exc:
-        create_reservation(employee=karim, target_date=thursday, actor=karim)
+        create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_post_cutoff)
 
     assert exc.value.code == "DAILY_CAPACITY_FULL"
     assert "jeudi" in exc.value.message
@@ -231,13 +233,14 @@ def test_09_cancellation_frees_slot_and_logs_audit(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
+    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
     release_priority_manually(week_start=w1, actor=adem)
-    create_reservation(employee=adem, target_date=thursday, actor=adem)
-    create_reservation(employee=ahmed, target_date=thursday, actor=ahmed)
-    res_karim = create_reservation(employee=karim, target_date=thursday, actor=karim)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_post_cutoff)
+    create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_post_cutoff)
+    res_karim = create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_post_cutoff)
 
-    cancel_reservation(reservation_id=res_karim.pk, actor=karim, reason="Réunion client sur site")
+    cancel_reservation(reservation_id=res_karim.pk, actor=karim, reason="Réunion client sur site", now=now_post_cutoff)
 
     assert AuditLog.objects.filter(
         action=AuditLog.Action.RESERVATION_CANCELLED,
@@ -245,8 +248,8 @@ def test_09_cancellation_frees_slot_and_logs_audit(team_setup):
         target_date=thursday,
     ).exists()
 
-    # Julien peut maintenant prendre le créneau libéré
-    res_julien = create_reservation(employee=julien, target_date=thursday, actor=julien)
+    # Julien peut maintenant prendre le créneau libéré après clôture
+    res_julien = create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_post_cutoff)
     assert res_julien.status == Reservation.Status.CONFIRMED
 
 

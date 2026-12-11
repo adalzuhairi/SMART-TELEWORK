@@ -7,6 +7,9 @@ class AuditLog(models.Model):
 
     class Action(models.TextChoices):
         RESERVATION_CREATED = "RESERVATION_CREATED", "Réservation confirmée"
+        RESERVATION_PENDING = "RESERVATION_PENDING", "Demande en attente d'arbitrage"
+        ARBITRATION_PROMOTED = "ARBITRATION_PROMOTED", "Demande confirmée par arbitrage"
+        ARBITRATION_REJECTED = "ARBITRATION_REJECTED", "Demande non retenue à l'arbitrage"
         RESERVATION_UPDATED = "RESERVATION_UPDATED", "Réservation modifiée"
         RESERVATION_CANCELLED = "RESERVATION_CANCELLED", "Réservation annulée"
         RESERVATION_REJECTED = "RESERVATION_REJECTED", "Réservation refusée"
@@ -91,6 +94,7 @@ class Notification(models.Model):
         PRIORITY_ACTIVE = "PRIORITY_ACTIVE", "Priorité active"
         PRIORITY_RELEASED = "PRIORITY_RELEASED", "Priorité libérée"
         RESERVATION_CONFIRMED = "RESERVATION_CONFIRMED", "Réservation confirmée"
+        RESERVATION_PENDING = "RESERVATION_PENDING", "Demande en attente d'arbitrage"
         RESERVATION_CANCELLED = "RESERVATION_CANCELLED", "Réservation annulée"
         ABSENCE_DECLARED = "ABSENCE_DECLARED", "Absence déclarée"
         RESERVATION_REJECTED = "RESERVATION_REJECTED", "Réservation refusée"

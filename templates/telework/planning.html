@@ -70,6 +70,9 @@
                         {% else %}
                         <span class="badge bg-success-subtle text-success mt-1 st-tabular">{{ day.occupied }}/{{ day.max_capacity }} · {{ day.remaining }} libre(s)</span>
                         {% endif %}
+                        {% if day.pending_count %}
+                        <div><span class="badge bg-warning-subtle text-warning-emphasis mt-1 st-tabular">{{ day.pending_count }} en attente</span></div>
+                        {% endif %}
                     </th>
                     {% endfor %}
                     <th class="text-center" style="width: 110px;">Semaine</th>
@@ -100,6 +103,10 @@
                         {% elif cell.reservation %}
                         <div class="st-matrix-slot text-white" style="background-color: {{ row.employee.color_hex }};">
                             <i class="bi bi-laptop me-1"></i>Télétravail
+                        </div>
+                        {% elif cell.pending_reservation %}
+                        <div class="st-matrix-slot bg-warning-subtle text-warning-emphasis border border-warning">
+                            <i class="bi bi-hourglass-split me-1"></i>En attente
                         </div>
                         {% else %}
                         <span class="small text-muted">Bureau</span>

@@ -15,7 +15,7 @@ from apps.telework.services import (
     get_week_overview,
     release_priority_manually,
 )
-from apps.telework.services.time_utils import format_date_fr, get_today, get_week_start
+from apps.telework.services.time_utils import BRUSSELS_TZ, format_date_fr, get_today, get_week_start
 
 
 @api_view(["GET"])
@@ -48,23 +48,29 @@ def calendar_events_api(request):
         Reservation.objects.filter(
             date__gte=start_date,
             date__lte=end_date,
-            status=Reservation.Status.CONFIRMED,
+            status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
         )
         .select_related("employee")
-        .order_by("date", "employee__rotation_order")
+        .order_by("date", "status", "employee__rotation_order")
     )
     for res in reservations:
+        is_pending = res.status == Reservation.Status.PENDING
         events.append(
             {
                 "id": f"res-{res.pk}",
-                "title": f"{res.employee.get_display_name()} (Télétravail)",
+                "title": (
+                    f"{res.employee.get_display_name()} (En attente)"
+                    if is_pending
+                    else f"{res.employee.get_display_name()} (Télétravail)"
+                ),
                 "start": res.date.isoformat(),
                 "allDay": True,
-                "backgroundColor": res.employee.color_hex,
-                "borderColor": res.employee.color_hex,
+                "backgroundColor": "#F59E0B" if is_pending else res.employee.color_hex,
+                "borderColor": "#D97706" if is_pending else res.employee.color_hex,
                 "textColor": "#FFFFFF",
                 "extendedProps": {
                     "type": "reservation",
+                    "status": res.status,
                     "reservationId": res.pk,
                     "employeeId": res.employee_id,
                     "employeeName": res.employee.get_display_name(),
@@ -148,6 +154,16 @@ def create_reservation_api(request):
         code_status = status.HTTP_403_FORBIDDEN if exc.code == "UNAUTHORIZED" else status.HTTP_400_BAD_REQUEST
         return Response({"code": exc.code, "detail": exc.message}, status=code_status)
 
+    cutoff_str = (
+        res.arbitration_cutoff_at.astimezone(BRUSSELS_TZ).strftime("%d/%m/%Y %H:%M")
+        if res.arbitration_cutoff_at
+        else None
+    )
+    detail_msg = (
+        f"Demande mise en attente d'arbitrage pour le {format_date_fr(res.date)} (clôture le {cutoff_str})."
+        if res.status == Reservation.Status.PENDING
+        else f"Réservation confirmée pour le {format_date_fr(res.date)}."
+    )
     return Response(
         {
             "id": res.pk,
@@ -155,7 +171,8 @@ def create_reservation_api(request):
             "date_fr": format_date_fr(res.date),
             "employee": res.employee.get_display_name(),
             "status": res.status,
-            "detail": f"Réservation confirmée pour le {format_date_fr(res.date)}.",
+            "arbitration_cutoff_at": cutoff_str,
+            "detail": detail_msg,
         },
         status=status.HTTP_201_CREATED,
     )
@@ -240,6 +257,8 @@ def week_overview_api(request, week_start: str):
                     "remaining": d["remaining"],
                     "is_blocked": d["is_blocked"],
                     "is_full": d["is_full"],
+                    "pending_count": d["pending_count"],
+                    "requires_arbitration": d["requires_arbitration"],
                     "employees": [
                         {
                             "id": r.employee_id,

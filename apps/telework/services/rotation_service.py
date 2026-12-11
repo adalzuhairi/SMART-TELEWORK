@@ -542,6 +542,8 @@ def update_rotation_configuration(
     priority_deadline_weekday: int,
     priority_deadline_time: time,
     ordered_employee_ids: list[int],
+    arbitration_days_before: int | None = None,
+    arbitration_cutoff_time: time | None = None,
     now: datetime | None = None,
 ) -> RotationConfiguration:
     """
@@ -565,6 +567,8 @@ def update_rotation_configuration(
             "max_employees_per_day": config.max_employees_per_day,
             "priority_deadline_weekday": config.priority_deadline_weekday,
             "priority_deadline_time": config.priority_deadline_time.strftime("%H:%M"),
+            "arbitration_days_before": config.arbitration_days_before,
+            "arbitration_cutoff_time": config.arbitration_cutoff_time.strftime("%H:%M"),
             "order": prev_order_names,
         }
 
@@ -573,6 +577,10 @@ def update_rotation_configuration(
         config.max_employees_per_day = max_employees_per_day
         config.priority_deadline_weekday = priority_deadline_weekday
         config.priority_deadline_time = priority_deadline_time
+        if arbitration_days_before is not None:
+            config.arbitration_days_before = arbitration_days_before
+        if arbitration_cutoff_time is not None:
+            config.arbitration_cutoff_time = arbitration_cutoff_time
         config.updated_by = actor
         config.save()
 
@@ -613,6 +621,8 @@ def update_rotation_configuration(
             "max_employees_per_day": max_employees_per_day,
             "priority_deadline_weekday": priority_deadline_weekday,
             "priority_deadline_time": priority_deadline_time.strftime("%H:%M"),
+            "arbitration_days_before": config.arbitration_days_before,
+            "arbitration_cutoff_time": config.arbitration_cutoff_time.strftime("%H:%M"),
             "order": [e.get_display_name() for e in ordered_employees],
         }
         record_audit(

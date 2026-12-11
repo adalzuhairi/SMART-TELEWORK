@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from threading import Barrier
 import pytest
 from django.db import close_old_connections, connection, connections
@@ -13,7 +13,9 @@ from apps.telework.services import (
     declare_own_leave,
     ensure_weekly_rotation,
     release_priority_manually,
+    settle_pending_reservations_for_date,
 )
+from apps.telework.services.time_utils import BRUSSELS_TZ
 
 
 @pytest.mark.django_db(transaction=True)
@@ -24,7 +26,7 @@ from apps.telework.services import (
 def test_14_concurrent_last_slot_postgresql(team_setup):
     """
     TEST 14 – Concurrence PostgreSQL :
-    Deux collaborateurs tentent simultanément de réserver la dernière place disponible.
+    Après clôture d'arbitrage, deux collaborateurs tentent simultanément de réserver la dernière place disponible.
     Une seule réservation doit réussir, l'autre doit être refusée proprement.
     """
     adem = team_setup["adem"]
@@ -33,10 +35,12 @@ def test_14_concurrent_last_slot_postgresql(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
+    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
-    release_priority_manually(week_start=w1, actor=adem)
-    create_reservation(employee=adem, target_date=thursday, actor=adem)
-    create_reservation(employee=ahmed, target_date=thursday, actor=ahmed)
+    release_priority_manually(week_start=w1, actor=adem, now=now_mon)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_post_cutoff)
+    create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_post_cutoff)
 
     barrier = Barrier(2)
 
@@ -44,7 +48,7 @@ def test_14_concurrent_last_slot_postgresql(team_setup):
         close_old_connections()
         barrier.wait(timeout=5)
         try:
-            create_reservation(employee=emp, target_date=thursday, actor=emp)
+            create_reservation(employee=emp, target_date=thursday, actor=emp, now=now_post_cutoff)
             return ("SUCCESS", emp.username)
         except BusinessRuleError as exc:
             return ("REJECTED", exc.code)
@@ -122,11 +126,13 @@ def test_concurrent_cancel_and_book_postgresql(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     friday = w1 + timedelta(days=4)
+    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_post_cutoff = datetime.combine(friday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
-    release_priority_manually(week_start=w1, actor=adem)
-    create_reservation(employee=adem, target_date=friday, actor=adem)
-    create_reservation(employee=ahmed, target_date=friday, actor=ahmed)
-    res_julien = create_reservation(employee=julien, target_date=friday, actor=julien)
+    release_priority_manually(week_start=w1, actor=adem, now=now_mon)
+    create_reservation(employee=adem, target_date=friday, actor=adem, now=now_post_cutoff)
+    create_reservation(employee=ahmed, target_date=friday, actor=ahmed, now=now_post_cutoff)
+    res_julien = create_reservation(employee=julien, target_date=friday, actor=julien, now=now_post_cutoff)
 
     barrier = Barrier(2)
 
@@ -134,7 +140,7 @@ def test_concurrent_cancel_and_book_postgresql(team_setup):
         close_old_connections()
         barrier.wait(timeout=5)
         try:
-            cancel_reservation(reservation_id=res_julien.pk, actor=julien)
+            cancel_reservation(reservation_id=res_julien.pk, actor=julien, now=now_post_cutoff)
             return "CANCELLED"
         finally:
             connections.close_all()
@@ -143,7 +149,7 @@ def test_concurrent_cancel_and_book_postgresql(team_setup):
         close_old_connections()
         barrier.wait(timeout=5)
         try:
-            create_reservation(employee=karim, target_date=friday, actor=karim)
+            create_reservation(employee=karim, target_date=friday, actor=karim, now=now_post_cutoff)
             return "BOOKED"
         except BusinessRuleError as exc:
             return exc.code
@@ -281,3 +287,98 @@ def test_27_concurrent_reservations_cannot_bypass_single_leave_limit_postgresql(
     assert outcomes.count("SUCCESS") == 1
     assert outcomes.count("WEEKLY_LIMIT_WITH_LEAVE_REACHED") == 1
     assert Reservation.objects.filter(employee=adem, week_start_date=w1, status=Reservation.Status.CONFIRMED).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="Exige PostgreSQL pour valider la concurrence sur la file d'arbitrage PENDING.",
+)
+def test_concurrent_pending_submissions_and_settlement_postgresql(team_setup):
+    """
+    Concurrence PostgreSQL – File PENDING :
+    - Deux collaborateurs soumettent simultanément la 3e place avant J-1 14:00 -> tous deux entrent en PENDING.
+    - Deux règlements simultanés d'arbitrage à J-1 14:00 ne promeuvent qu'un seul gagnant selon l'équité
+      et ne dépassent jamais la capacité de 3.
+    """
+    adem = team_setup["adem"]
+    ahmed = team_setup["ahmed"]
+    julien = team_setup["julien"]
+    karim = team_setup["karim"]
+    w1 = team_setup["week1_monday"]
+    thursday = w1 + timedelta(days=3)
+    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(thursday - timedelta(days=1), time(11, 0), tzinfo=BRUSSELS_TZ)
+    now_after = datetime.combine(thursday - timedelta(days=1), time(14, 0), tzinfo=BRUSSELS_TZ)
+
+    # Seed : Ahmed avait jeudi la semaine précédente, donc Julien est mieux classé pour l'équité
+    prev_w = w1 - timedelta(days=7)
+    rot_prev = WeeklyRotation.objects.create(
+        week_start_date=prev_w,
+        iso_year=prev_w.isocalendar()[0],
+        iso_week=prev_w.isocalendar()[1],
+        priority_employee=adem,
+        status=WeeklyRotation.Status.COMPLETED,
+        priority_starts_at=datetime.combine(prev_w, time(0, 0), tzinfo=BRUSSELS_TZ),
+        priority_deadline_at=datetime.combine(prev_w, time(12, 0), tzinfo=BRUSSELS_TZ),
+    )
+    Reservation.objects.create(
+        employee=ahmed,
+        date=prev_w + timedelta(days=3),
+        week_start_date=prev_w,
+        weekly_rotation=rot_prev,
+        status=Reservation.Status.CONFIRMED,
+        created_by=ahmed,
+    )
+
+    release_priority_manually(week_start=w1, actor=adem, now=now_mon)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_before)
+    create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_before)
+
+    barrier_submit = Barrier(2)
+
+    def submit_pending(emp):
+        close_old_connections()
+        barrier_submit.wait(timeout=5)
+        try:
+            res = create_reservation(employee=emp, target_date=thursday, actor=emp, now=now_before)
+            return (emp.username, res.status)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        s1 = pool.submit(submit_pending, ahmed)
+        s2 = pool.submit(submit_pending, julien)
+        sub_results = [s1.result(), s2.result()]
+
+    assert sorted(sub_results) == [
+        ("ahmed", Reservation.Status.PENDING),
+        ("julien", Reservation.Status.PENDING),
+    ]
+    assert Reservation.objects.filter(date=thursday, status=Reservation.Status.CONFIRMED).count() == 2
+
+    # Deux arbitrages simultanés -> un seul doit promouvoir Julien et rejeter Ahmed
+    barrier_settle = Barrier(2)
+
+    def run_settle():
+        close_old_connections()
+        barrier_settle.wait(timeout=5)
+        try:
+            return settle_pending_reservations_for_date(thursday, now=now_after)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        t1 = pool.submit(run_settle)
+        t2 = pool.submit(run_settle)
+        settle_results = [t1.result(), t2.result()]
+
+    promoted_total = sum(len(r["promoted"]) for r in settle_results)
+    assert promoted_total == 1
+    assert Reservation.objects.filter(date=thursday, status=Reservation.Status.CONFIRMED).count() == 3
+    assert Reservation.objects.filter(date=thursday, status=Reservation.Status.PENDING).count() == 0
+    assert Reservation.objects.get(employee=julien, date=thursday).status == Reservation.Status.CONFIRMED
+    assert (
+        Reservation.objects.filter(employee=ahmed, date=thursday, status=Reservation.Status.CONFIRMED).exists()
+        is False
+    )

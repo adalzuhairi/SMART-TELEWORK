@@ -282,6 +282,15 @@
                             <label class="form-label small fw-semibold">{{ config_form.priority_deadline_time.label }}</label>
                             {{ config_form.priority_deadline_time }}
                         </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ config_form.arbitration_days_before.label }}</label>
+                            {{ config_form.arbitration_days_before }}
+                            <div class="form-text">{{ config_form.arbitration_days_before.help_text }}</div>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">{{ config_form.arbitration_cutoff_time.label }}</label>
+                            {{ config_form.arbitration_cutoff_time }}
+                        </div>
                     </div>
 
                     <div class="mb-3">
@@ -540,7 +549,7 @@
     <div class="col-lg-7">
         <div class="st-card h-100">
             <div class="st-card-header">
-                <h2 class="h6 fw-bold mb-0"><i class="bi bi-list-check me-2 text-primary"></i>Réservations confirmées récentes</h2>
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-list-check me-2 text-primary"></i>Réservations récentes et en attente</h2>
             </div>
             <div class="table-responsive">
                 <table class="table table-sm table-hover align-middle mb-0 small">
@@ -548,6 +557,7 @@
                         <tr>
                             <th>Date</th>
                             <th>Collaborateur</th>
+                            <th>Statut</th>
                             <th>Semaine</th>
                             <th class="text-end">Action</th>
                         </tr>
@@ -557,6 +567,13 @@
                         <tr>
                             <td class="st-tabular">{{ res.date|date:"d/m/Y" }}</td>
                             <td>{{ res.employee.get_display_name }}</td>
+                            <td>
+                                {% if res.status == 'PENDING' %}
+                                <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">En attente</span>
+                                {% else %}
+                                <span class="badge bg-success-subtle text-success">Confirmée</span>
+                                {% endif %}
+                            </td>
                             <td class="st-tabular">S{{ res.weekly_rotation.iso_week }}/{{ res.weekly_rotation.iso_year }}</td>
                             <td class="text-end">
                                 <form method="post" action="{% url 'telework:reservation_cancel' res.pk %}" class="m-0 d-inline">
@@ -576,7 +593,7 @@
                             </td>
                         </tr>
                         {% empty %}
-                        <tr><td colspan="4" class="text-muted text-center py-3">Aucune réservation confirmée récente.</td></tr>
+                        <tr><td colspan="5" class="text-muted text-center py-3">Aucune réservation récente ou en attente.</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

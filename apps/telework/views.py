@@ -59,7 +59,7 @@ from apps.telework.services.export_service import (
     export_reservations_excel,
     export_weekly_planning_pdf,
 )
-from apps.telework.services.time_utils import format_date_fr, get_now, get_today, get_week_start
+from apps.telework.services.time_utils import BRUSSELS_TZ, format_date_fr, get_now, get_today, get_week_start
 
 
 def _safe_redirect_target(request, fallback_url_name: str) -> str:
@@ -197,11 +197,16 @@ def planning_view(request):
         cells = []
         for day_info in overview["days"]:
             res = next((r for r in day_info["reservations"] if r.employee_id == emp.pk), None)
+            pending_res = next(
+                (r for r in day_info["pending_reservations"] if r.employee_id == emp.pk),
+                None,
+            )
             is_absent = any(a.employee_id == emp.pk for a in day_info["absences"])
             cells.append(
                 {
                     "day": day_info,
                     "reservation": res,
+                    "pending_reservation": pending_res,
                     "is_absent": is_absent,
                 }
             )
@@ -245,21 +250,28 @@ def reservations_view(request):
     user_week_reservations = [
         r for r in overview["reservations"] if r.employee_id == request.user.pk
     ]
+    user_week_pending = [
+        r for r in overview["pending_reservations"] if r.employee_id == request.user.pk
+    ]
     user_booked_dates = {r.date for r in user_week_reservations}
+    user_pending_dates = {r.date for r in user_week_pending}
     user_absent_dates = set(leave_profile["leave_days"])
     user_adjacent_forbidden_dates = set(leave_profile["adjacent_forbidden_days"])
 
     upcoming_reservations = (
         Reservation.objects.filter(
             employee=request.user,
-            status=Reservation.Status.CONFIRMED,
+            status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
             date__gte=today,
         )
-        .order_by("date")
+        .order_by("date", "status")
     )
     past_reservations = (
         Reservation.objects.filter(employee=request.user)
-        .exclude(status=Reservation.Status.CONFIRMED, date__gte=today)
+        .exclude(
+            status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
+            date__gte=today,
+        )
         .order_by("-date")[:20]
     )
 
@@ -293,6 +305,9 @@ def reservations_view(request):
         elif d["date"] in user_booked_dates:
             can_book = False
             reason = "Déjà réservé"
+        elif d["date"] in user_pending_dates:
+            can_book = False
+            reason = "En attente d'arbitrage"
         elif priority_blocks_user:
             can_book = False
             reason = f"Priorité active pour {overview['rotation'].priority_employee.get_display_name()}"
@@ -309,12 +324,17 @@ def reservations_view(request):
             equity_info = next((r for r in ranking if r["employee"].pk == request.user.pk), None)
 
         user_res = next((r for r in d["reservations"] if r.employee_id == request.user.pk), None)
+        user_pending_res = next(
+            (r for r in d["pending_reservations"] if r.employee_id == request.user.pk),
+            None,
+        )
         enriched_days.append(
             {
                 **d,
                 "can_book": can_book,
                 "disabled_reason": reason,
                 "user_reservation": user_res,
+                "user_pending_reservation": user_pending_res,
                 "equity_info": equity_info,
             }
         )
@@ -329,6 +349,7 @@ def reservations_view(request):
         "next_week": week_start + timedelta(days=7),
         "current_week": get_week_start(today),
         "user_booked_count": len(user_week_reservations),
+        "user_pending_count": len(user_week_pending),
         "user_remaining_weekly": max(0, effective_weekly_limit - len(user_week_reservations)),
         "priority_blocks_user": priority_blocks_user,
         "can_release_priority": (
@@ -369,10 +390,24 @@ def create_reservation_action(request):
             actor=request.user,
             notes=notes,
         )
-        messages.success(
-            request,
-            f"Réservation confirmée pour {res.employee.get_display_name()} le {format_date_fr(res.date)}.",
-        )
+        if res.status == Reservation.Status.PENDING:
+            cutoff_str = (
+                res.arbitration_cutoff_at.astimezone(BRUSSELS_TZ).strftime("%d/%m/%Y à %H:%M")
+                if res.arbitration_cutoff_at
+                else ""
+            )
+            messages.info(
+                request,
+                (
+                    f"Demande mise en attente d'arbitrage pour {res.employee.get_display_name()} "
+                    f"le {format_date_fr(res.date)} (clôture le {cutoff_str})."
+                ),
+            )
+        else:
+            messages.success(
+                request,
+                f"Réservation confirmée pour {res.employee.get_display_name()} le {format_date_fr(res.date)}.",
+            )
     except BusinessRuleError as exc:
         messages.error(request, exc.message)
 
@@ -414,10 +449,16 @@ def modify_reservation_action(request, pk: int):
             actor=request.user,
             notes=notes,
         )
-        messages.success(
-            request,
-            f"Réservation déplacée au {format_date_fr(res.date)}.",
-        )
+        if res.status == Reservation.Status.PENDING:
+            messages.info(
+                request,
+                f"Réservation déplacée au {format_date_fr(res.date)} et placée en attente d'arbitrage.",
+            )
+        else:
+            messages.success(
+                request,
+                f"Réservation déplacée au {format_date_fr(res.date)}.",
+            )
     except BusinessRuleError as exc:
         messages.error(request, exc.message)
     return redirect(next_url)
@@ -638,9 +679,12 @@ def admin_dashboard_view(request):
     holidays = list(PublicHoliday.objects.all().order_by("date"))
     absences = list(Absence.objects.select_related("employee", "declared_by").order_by("-start_date")[:20])
     recent_reservations = list(
-        Reservation.objects.filter(status=Reservation.Status.CONFIRMED, date__gte=today - timedelta(days=7))
+        Reservation.objects.filter(
+            status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
+            date__gte=today - timedelta(days=7),
+        )
         .select_related("employee")
-        .order_by("date", "employee__display_name")[:30]
+        .order_by("date", "status", "employee__display_name")[:40]
     )
     upcoming_rotations = (
         [
@@ -918,6 +962,8 @@ def admin_update_config(request):
                 priority_deadline_weekday=int(form.cleaned_data["priority_deadline_weekday"]),
                 priority_deadline_time=form.cleaned_data["priority_deadline_time"],
                 ordered_employee_ids=ordered_ids,
+                arbitration_days_before=form.cleaned_data["arbitration_days_before"],
+                arbitration_cutoff_time=form.cleaned_data["arbitration_cutoff_time"],
             )
             messages.success(
                 request,

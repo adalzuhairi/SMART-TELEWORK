@@ -1,5 +1,5 @@
 from datetime import date, datetime, timedelta
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 
 from apps.accounts.models import Employee
 from apps.audit.models import AuditLog, Notification
@@ -27,6 +27,7 @@ from .rotation_service import (
 from .time_utils import (
     BRUSSELS_TZ,
     FRENCH_WEEKDAYS,
+    compute_arbitration_cutoff,
     format_date_fr,
     get_now,
     get_week_days,
@@ -84,6 +85,256 @@ def _record_rejection(
             message=f"{format_date_fr(target_date)} : {reason}",
             link_url="/reservations/",
         )
+
+
+def settle_pending_reservations_for_date(
+    target_date: date,
+    *,
+    now: datetime | None = None,
+    force: bool = False,
+) -> dict:
+    """
+    Arbitre de façon atomique et sûre en concurrence les demandes PENDING d'une date donnée
+    une fois l'échéance d'arbitrage atteinte (ou si force=True).
+
+    Ordre canonique des verrous :
+    0. Verrou consultatif PostgreSQL par date (pg_advisory_xact_lock)
+    1. Employees candidats triés par pk croissant
+    2. WeeklyRotation
+    3. DailyCapacityLock
+    4. Reservations PENDING triées par pk croissant
+    """
+    from .equity_service import rank_candidates_for_date
+
+    current_now = get_now(now)
+    if not Reservation.objects.filter(
+        date=target_date, status=Reservation.Status.PENDING
+    ).exists():
+        return {"settled": False, "promoted": [], "rejected": []}
+
+    config = get_or_create_active_config()
+    default_cutoff = compute_arbitration_cutoff(
+        target_date,
+        config.arbitration_days_before,
+        config.arbitration_cutoff_time,
+    )
+    week_start = get_week_start(target_date)
+    is_blocked_holiday = PublicHoliday.objects.filter(
+        date=target_date, is_blocking=True
+    ).exists()
+
+    with transaction.atomic():
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(%s)",
+                    [91000000 + target_date.toordinal()],
+                )
+
+        pending_preview = list(
+            Reservation.objects.filter(
+                date=target_date, status=Reservation.Status.PENDING
+            ).values_list("pk", "employee_id", "arbitration_cutoff_at")
+        )
+        if not pending_preview:
+            return {"settled": False, "promoted": [], "rejected": []}
+
+        cutoffs = [c for _, _, c in pending_preview if c is not None]
+        effective_cutoff = min(cutoffs) if cutoffs else default_cutoff
+        if not force and current_now < effective_cutoff:
+            return {"settled": False, "promoted": [], "rejected": []}
+
+        # 1. Employees triés par pk croissant
+        emp_ids = sorted({emp_id for _, emp_id, _ in pending_preview})
+        locked_employees = {
+            e.pk: e
+            for e in Employee.objects.select_for_update()
+            .filter(pk__in=emp_ids)
+            .order_by("pk")
+        }
+
+        # 2. WeeklyRotation
+        rotation = ensure_weekly_rotation(week_start, lock=True, now=current_now)
+        rotation = sync_rotation_status_locked(rotation, now=current_now)
+
+        # 3. DailyCapacityLock
+        daily_lock = _get_or_create_locked_daily_capacity(
+            target_date, config.max_employees_per_day
+        )
+
+        # 4. Reservations PENDING triées par pk croissant
+        pending_reservations = list(
+            Reservation.objects.select_for_update()
+            .filter(date=target_date, status=Reservation.Status.PENDING)
+            .order_by("pk")
+        )
+        if not pending_reservations:
+            return {"settled": False, "promoted": [], "rejected": []}
+
+        candidates = [
+            locked_employees[r.employee_id]
+            for r in pending_reservations
+            if r.employee_id in locked_employees
+        ]
+        ranked = rank_candidates_for_date(target_date, candidates=candidates)
+        res_by_emp = {r.employee_id: r for r in pending_reservations}
+
+        daily_limit = daily_lock.max_capacity or config.max_employees_per_day
+        confirmed_day_count = Reservation.objects.filter(
+            date=target_date, status=Reservation.Status.CONFIRMED
+        ).count()
+        remaining_slots = max(0, daily_limit - confirmed_day_count)
+        base_weekly_limit = rotation.max_days_per_week_snapshot or config.max_days_per_week
+
+        promoted = []
+        rejected = []
+        winners_names = []
+
+        for item in ranked:
+            emp = locked_employees[item["employee"].pk]
+            res = res_by_emp[emp.pk]
+
+            ineligible_reason = ""
+            if not emp.is_active:
+                ineligible_reason = "Compte désactivé avant la clôture d'arbitrage."
+            elif is_blocked_holiday or target_date < current_now.date() or target_date.weekday() >= 5:
+                ineligible_reason = "Date non réservable à l'échéance d'arbitrage."
+            elif Reservation.objects.filter(
+                employee=emp, date=target_date, status=Reservation.Status.CONFIRMED
+            ).exists():
+                ineligible_reason = "Vous avez déjà une réservation confirmée pour cette date."
+            elif not rotation.is_priority_released and emp.pk != rotation.priority_employee_id:
+                ineligible_reason = (
+                    f"{rotation.priority_employee.get_display_name()} détient encore la priorité hebdomadaire."
+                )
+            else:
+                leave_profile = get_employee_week_leave_profile(
+                    emp, week_start, config_max_days=base_weekly_limit
+                )
+                weekly_limit = min(base_weekly_limit, leave_profile["allowed_weekly_quota"])
+                confirmed_week_count = Reservation.objects.filter(
+                    employee=emp,
+                    week_start_date=week_start,
+                    status=Reservation.Status.CONFIRMED,
+                ).count()
+                if target_date in leave_profile["leave_days"] or Absence.objects.filter(
+                    employee=emp,
+                    is_active=True,
+                    start_date__lte=target_date,
+                    end_date__gte=target_date,
+                ).exists():
+                    ineligible_reason = "Congé ou absence déclaré(e) sur cette journée."
+                elif leave_profile["allowed_weekly_quota"] == 0:
+                    ineligible_reason = "Aucun droit au télétravail (2 jours de congé ou plus cette semaine)."
+                elif target_date in leave_profile["adjacent_forbidden_days"]:
+                    ineligible_reason = "Journée devenue interdite car adjacente à un congé."
+                elif confirmed_week_count >= weekly_limit:
+                    ineligible_reason = "Quota hebdomadaire déjà atteint au moment de l'arbitrage."
+
+            if not ineligible_reason and remaining_slots > 0:
+                res.status = Reservation.Status.CONFIRMED
+                res.arbitration_cutoff_at = None
+                res.save(update_fields=["status", "arbitration_cutoff_at", "updated_at"])
+                remaining_slots -= 1
+                confirmed_day_count += 1
+                daily_lock.confirmed_count = confirmed_day_count
+                daily_lock.save(update_fields=["confirmed_count", "updated_at"])
+
+                new_week_count = confirmed_week_count + 1
+                if (
+                    emp.pk == rotation.priority_employee_id
+                    and not rotation.is_priority_released
+                    and new_week_count >= weekly_limit
+                ):
+                    prev_rot = rotation.status
+                    rotation.status = WeeklyRotation.Status.COMPLETED
+                    rotation.released_at = current_now
+                    rotation.released_by = emp
+                    rotation.release_reason = "Quota hebdomadaire atteint après arbitrage"
+                    rotation.save(
+                        update_fields=[
+                            "status",
+                            "released_at",
+                            "released_by",
+                            "release_reason",
+                            "updated_at",
+                        ]
+                    )
+                    record_audit(
+                        actor=emp,
+                        action=AuditLog.Action.PRIORITY_COMPLETED,
+                        target_type="WeeklyRotation",
+                        target_id=str(rotation.pk),
+                        target_employee=emp,
+                        week_start_date=week_start,
+                        previous_status=prev_rot,
+                        new_status=rotation.status,
+                        details="Priorité libérée suite à la confirmation par arbitrage.",
+                    )
+
+                record_audit(
+                    actor=None,
+                    action=AuditLog.Action.ARBITRATION_PROMOTED,
+                    target_type="Reservation",
+                    target_id=str(res.pk),
+                    target_employee=emp,
+                    target_date=target_date,
+                    week_start_date=week_start,
+                    previous_status=Reservation.Status.PENDING,
+                    new_status=Reservation.Status.CONFIRMED,
+                    details=(
+                        f"Demande confirmée par arbitrage d'équité (rang #{item['rank']} : {item['explanation']})."
+                    ),
+                )
+                create_notification(
+                    recipient=emp,
+                    category=Notification.Category.RESERVATION_CONFIRMED,
+                    title="Réservation confirmée par arbitrage",
+                    message=f"Votre demande pour le {format_date_fr(target_date)} a été retenue et confirmée.",
+                    link_url="/planning/",
+                )
+                winners_names.append(emp.get_display_name())
+                promoted.append(res)
+            else:
+                reason = ineligible_reason or (
+                    f"Place attribuée à {', '.join(winners_names)} selon le classement d'équité."
+                    if winners_names
+                    else "Capacité journalière complète lors de l'arbitrage."
+                )
+                res.status = Reservation.Status.CANCELLED
+                res.cancelled_at = current_now
+                res.cancellation_reason = reason
+                res.save(
+                    update_fields=[
+                        "status",
+                        "cancelled_at",
+                        "cancellation_reason",
+                        "updated_at",
+                    ]
+                )
+                record_audit(
+                    actor=None,
+                    action=AuditLog.Action.ARBITRATION_REJECTED,
+                    target_type="Reservation",
+                    target_id=str(res.pk),
+                    target_employee=emp,
+                    target_date=target_date,
+                    week_start_date=week_start,
+                    previous_status=Reservation.Status.PENDING,
+                    new_status=Reservation.Status.CANCELLED,
+                    details=reason,
+                )
+                if emp.is_active:
+                    create_notification(
+                        recipient=emp,
+                        category=Notification.Category.RESERVATION_REJECTED,
+                        title="Demande non retenue à l'arbitrage",
+                        message=f"{format_date_fr(target_date)} : {reason}",
+                        link_url="/reservations/",
+                    )
+                rejected.append(res)
+
+        return {"settled": True, "promoted": promoted, "rejected": rejected}
 
 
 def create_reservation(
@@ -154,6 +405,9 @@ def create_reservation(
         week_start = get_week_start(target_date)
         config = get_or_create_active_config()
 
+        # Si l'échéance d'arbitrage est déjà atteinte, arbitre d'abord les demandes PENDING en attente
+        settle_pending_reservations_for_date(target_date, now=current_now)
+
         with transaction.atomic():
             # 1. Verrou collaborateur
             locked_employee = Employee.objects.select_for_update().get(pk=employee.pk)
@@ -167,7 +421,7 @@ def create_reservation(
                 target_date, config.max_employees_per_day
             )
 
-            # Validation doublon
+            # Validation doublon confirmé ou en attente
             if Reservation.objects.filter(
                 employee=locked_employee,
                 date=target_date,
@@ -176,6 +430,15 @@ def create_reservation(
                 raise BusinessRuleError(
                     "DUPLICATE_RESERVATION",
                     "Réservation refusée : vous avez déjà une réservation confirmée pour cette date.",
+                )
+            if Reservation.objects.filter(
+                employee=locked_employee,
+                date=target_date,
+                status=Reservation.Status.PENDING,
+            ).exists():
+                raise BusinessRuleError(
+                    "DUPLICATE_PENDING",
+                    "Vous avez déjà une demande en attente d'arbitrage pour cette date.",
                 )
 
             # Validation absence directe + règles de congés (0 / 1 / 2+ jours, jours adjacents interdits)
@@ -256,7 +519,56 @@ def create_reservation(
                     f"Réservation refusée : {number_word_fr(daily_limit)} collaborateurs sont déjà en télétravail ce {day_name}.",
                 )
 
-            # Création effective
+            # Dernière place disponible avant l'heure limite d'arbitrage -> file PENDING
+            cutoff_at = compute_arbitration_cutoff(
+                target_date,
+                config.arbitration_days_before,
+                config.arbitration_cutoff_time,
+            )
+            is_last_slot = daily_limit >= 1 and confirmed_day_count == (daily_limit - 1)
+            if not admin_override and is_last_slot and current_now < cutoff_at:
+                reservation = Reservation.objects.create(
+                    employee=locked_employee,
+                    date=target_date,
+                    week_start_date=week_start,
+                    weekly_rotation=rotation,
+                    status=Reservation.Status.PENDING,
+                    arbitration_cutoff_at=cutoff_at,
+                    created_by=actor,
+                    notes=notes.strip(),
+                )
+                record_audit(
+                    actor=actor,
+                    action=AuditLog.Action.RESERVATION_PENDING,
+                    target_type="Reservation",
+                    target_id=str(reservation.pk),
+                    target_employee=locked_employee,
+                    target_date=target_date,
+                    week_start_date=week_start,
+                    previous_status="",
+                    new_status=Reservation.Status.PENDING,
+                    new_data={
+                        "date": target_date.isoformat(),
+                        "arbitration_cutoff_at": cutoff_at.isoformat(),
+                    },
+                    details=(
+                        f"Demande mise en attente d'arbitrage sur la dernière place pour le "
+                        f"{format_date_fr(target_date)} (décision le {cutoff_at:%d/%m/%Y à %H:%M})."
+                    ),
+                )
+                create_notification(
+                    recipient=locked_employee,
+                    category=Notification.Category.RESERVATION_PENDING,
+                    title="Demande en attente d'arbitrage",
+                    message=(
+                        f"Votre demande pour la dernière place du {format_date_fr(target_date)} est enregistrée. "
+                        f"L'attribution selon l'équité aura lieu le {cutoff_at:%d/%m/%Y à %H:%M}."
+                    ),
+                    link_url="/reservations/",
+                )
+                return reservation
+
+            # Création effective (2 places ou moins occupées sur 3, ou après l'heure limite d'arbitrage)
             reservation = Reservation.objects.create(
                 employee=locked_employee,
                 date=target_date,
@@ -406,6 +718,8 @@ def modify_reservation(
     if old_date == new_date:
         return preview
 
+    settle_pending_reservations_for_date(new_date, now=current_now)
+
     with transaction.atomic():
         locked_employee = Employee.objects.select_for_update().get(pk=preview.employee_id)
         weeks_to_lock = sorted({old_week_start, new_week_start})
@@ -431,11 +745,11 @@ def modify_reservation(
         if Reservation.objects.filter(
             employee=locked_employee,
             date=new_date,
-            status=Reservation.Status.CONFIRMED,
+            status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
         ).exclude(pk=reservation.pk).exists():
             raise BusinessRuleError(
                 "DUPLICATE_RESERVATION",
-                "Vous avez déjà une réservation confirmée pour cette date.",
+                "Vous avez déjà une réservation confirmée ou en attente pour cette date.",
             )
 
         new_rotation = rotations_by_week[new_week_start]
@@ -491,12 +805,36 @@ def modify_reservation(
                 f"Réservation refusée : {number_word_fr(daily_limit)} collaborateurs sont déjà en télétravail ce {FRENCH_WEEKDAYS[new_date.weekday()]}.",
             )
 
+        cutoff_at = compute_arbitration_cutoff(
+            new_date,
+            config.arbitration_days_before,
+            config.arbitration_cutoff_time,
+        )
+        is_last_slot_new = daily_limit >= 1 and confirmed_on_new == (daily_limit - 1)
+        new_status = (
+            Reservation.Status.PENDING
+            if (is_last_slot_new and current_now < cutoff_at)
+            else Reservation.Status.CONFIRMED
+        )
+
         reservation.date = new_date
         reservation.week_start_date = new_week_start
         reservation.weekly_rotation = new_rotation
+        reservation.status = new_status
+        reservation.arbitration_cutoff_at = cutoff_at if new_status == Reservation.Status.PENDING else None
         if notes.strip():
             reservation.notes = notes.strip()
-        reservation.save(update_fields=["date", "week_start_date", "weekly_rotation", "notes", "updated_at"])
+        reservation.save(
+            update_fields=[
+                "date",
+                "week_start_date",
+                "weekly_rotation",
+                "status",
+                "arbitration_cutoff_at",
+                "notes",
+                "updated_at",
+            ]
+        )
 
         for d, lock_obj in locks_by_date.items():
             lock_obj.confirmed_count = Reservation.objects.filter(
@@ -506,14 +844,18 @@ def modify_reservation(
 
         record_audit(
             actor=actor,
-            action=AuditLog.Action.RESERVATION_UPDATED,
+            action=(
+                AuditLog.Action.RESERVATION_PENDING
+                if new_status == Reservation.Status.PENDING
+                else AuditLog.Action.RESERVATION_UPDATED
+            ),
             target_type="Reservation",
             target_id=str(reservation.pk),
             target_employee=locked_employee,
             target_date=new_date,
             week_start_date=new_week_start,
             previous_status=Reservation.Status.CONFIRMED,
-            new_status=Reservation.Status.CONFIRMED,
+            new_status=new_status,
             previous_data={"date": old_date.isoformat()},
             new_data={"date": new_date.isoformat()},
             details=f"Réservation déplacée du {format_date_fr(old_date)} au {format_date_fr(new_date)}.",
@@ -569,12 +911,18 @@ def cancel_reservation(
         reservation.status = Reservation.Status.CANCELLED
         reservation.cancelled_by = actor
         reservation.cancelled_at = current_now
-        reservation.cancellation_reason = reason.strip() or "Annulée par l'utilisateur"
+        reservation.arbitration_cutoff_at = None
+        reservation.cancellation_reason = reason.strip() or (
+            "Demande en attente retirée par l'utilisateur"
+            if prev_status == Reservation.Status.PENDING
+            else "Annulée par l'utilisateur"
+        )
         reservation.save(
             update_fields=[
                 "status",
                 "cancelled_by",
                 "cancelled_at",
+                "arbitration_cutoff_at",
                 "cancellation_reason",
                 "updated_at",
             ]
@@ -847,6 +1195,9 @@ def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:
             effective_status = rotation.status
 
     week_days = get_week_days(monday)
+    for d in week_days:
+        settle_pending_reservations_for_date(d, now=current_now)
+
     holidays_map = {
         h.date: h
         for h in PublicHoliday.objects.filter(date__in=week_days)
@@ -858,6 +1209,14 @@ def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:
         )
         .select_related("employee")
         .order_by("date", "employee__rotation_order", "employee__display_name")
+    )
+    pending_reservations = list(
+        Reservation.objects.filter(
+            week_start_date=monday,
+            status=Reservation.Status.PENDING,
+        )
+        .select_related("employee")
+        .order_by("date", "created_at", "pk")
     )
     absences = list(
         Absence.objects.filter(
@@ -876,12 +1235,18 @@ def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:
         if res.date in reservations_by_day:
             reservations_by_day[res.date].append(res)
 
+    pending_by_day: dict[date, list[Reservation]] = {d: [] for d in week_days}
+    for res in pending_reservations:
+        if res.date in pending_by_day:
+            pending_by_day[res.date].append(res)
+
     days_data = []
     total_confirmed = 0
     total_capacity = 0
     for d in week_days:
         holiday = holidays_map.get(d)
         day_reservations = reservations_by_day[d]
+        day_pending = pending_by_day[d]
         lock_obj = locks_map.get(d)
         max_cap = lock_obj.max_capacity if lock_obj else config.max_employees_per_day
         occupied = len(day_reservations)
@@ -890,6 +1255,16 @@ def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:
         if not is_blocked:
             total_confirmed += occupied
             total_capacity += max_cap
+
+        cutoff_local = compute_arbitration_cutoff(
+            d, config.arbitration_days_before, config.arbitration_cutoff_time
+        )
+        requires_arbitration = (
+            not is_blocked
+            and max_cap >= 1
+            and occupied == (max_cap - 1)
+            and current_now < cutoff_local
+        )
 
         day_absences = [
             a for a in absences if a.start_date <= d <= a.end_date
@@ -903,6 +1278,10 @@ def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:
                 "holiday": holiday,
                 "is_blocked": is_blocked,
                 "reservations": day_reservations,
+                "pending_reservations": day_pending,
+                "pending_count": len(day_pending),
+                "requires_arbitration": requires_arbitration,
+                "arbitration_cutoff_local": cutoff_local,
                 "absences": day_absences,
                 "occupied": occupied,
                 "max_capacity": max_cap,
@@ -932,6 +1311,7 @@ def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:
         "next_rotation": next_rotation,
         "days": days_data,
         "reservations": reservations,
+        "pending_reservations": pending_reservations,
         "absences": absences,
         "team_employees": team_employees,
         "employee_counts": employee_counts,

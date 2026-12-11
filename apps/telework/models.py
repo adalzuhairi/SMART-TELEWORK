@@ -43,6 +43,15 @@ class RotationConfiguration(models.Model):
         default=time(12, 0),
         verbose_name="Heure limite de priorité",
     )
+    arbitration_days_before = models.PositiveSmallIntegerField(
+        default=1,
+        validators=[MinValueValidator(0), MaxValueValidator(7)],
+        verbose_name="Clôture arbitrage (J-N jours avant)",
+    )
+    arbitration_cutoff_time = models.TimeField(
+        default=time(14, 0),
+        verbose_name="Heure limite d'arbitrage (Europe/Brussels)",
+    )
     is_active = models.BooleanField(default=True, verbose_name="Active")
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -190,6 +199,7 @@ class Reservation(models.Model):
 
     class Status(models.TextChoices):
         CONFIRMED = "CONFIRMED", "Confirmée"
+        PENDING = "PENDING", "En attente d'arbitrage"
         CANCELLED = "CANCELLED", "Annulée"
 
     employee = models.ForeignKey(
@@ -229,6 +239,11 @@ class Reservation(models.Model):
     )
     cancelled_at = models.DateTimeField(null=True, blank=True, verbose_name="Annulée le")
     cancellation_reason = models.CharField(max_length=255, blank=True, verbose_name="Motif d'annulation")
+    arbitration_cutoff_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="Échéance d'arbitrage",
+    )
     notes = models.CharField(max_length=255, blank=True, verbose_name="Remarque")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="Créée le")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="Modifiée le")
@@ -242,6 +257,11 @@ class Reservation(models.Model):
                 fields=["employee", "date"],
                 condition=Q(status="CONFIRMED"),
                 name="uniq_confirmed_reservation_employee_date",
+            ),
+            models.UniqueConstraint(
+                fields=["employee", "date"],
+                condition=Q(status="PENDING"),
+                name="uniq_pending_reservation_employee_date",
             ),
         ]
         indexes = [

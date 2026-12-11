@@ -7,6 +7,9 @@
         <p class="text-muted mb-0 st-tabular">
             Semaine {{ overview.iso_week }} ({{ overview.week_start|date:"d/m/Y" }} au {{ overview.week_end|date:"d/m/Y" }})
             · Votre quota autorisé : <strong>{{ user_booked_count }} / {{ effective_weekly_limit }}</strong>
+            {% if user_pending_count %}
+            · <span class="text-warning-emphasis fw-semibold">{{ user_pending_count }} en attente d'arbitrage</span>
+            {% endif %}
         </p>
     </div>
     <div class="btn-group">
@@ -96,7 +99,17 @@
                     {% empty %}
                     <span class="small text-muted fst-italic">Aucune réservation</span>
                     {% endfor %}
+                    {% for pend in day.pending_reservations %}
+                    <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle text-start st-tabular">
+                        <i class="bi bi-hourglass-split me-1"></i>{{ pend.employee.get_display_name }} (en attente)
+                    </span>
+                    {% endfor %}
                 </div>
+                {% if day.requires_arbitration and not day.is_full %}
+                <div class="small text-warning-emphasis mb-2" style="font-size: 0.74rem;">
+                    <i class="bi bi-scale me-1"></i>Dernière place : arbitrage le {{ day.arbitration_cutoff_local|date:"d/m/Y à H:i" }}.
+                </div>
+                {% endif %}
                 {% endif %}
             </div>
 
@@ -115,6 +128,20 @@
                         <i class="bi bi-x-circle me-1"></i>Annuler
                     </button>
                 </form>
+                {% elif day.user_pending_reservation %}
+                <form method="post" action="{% url 'telework:reservation_cancel' day.user_pending_reservation.pk %}" class="m-0">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{% url 'telework:reservations' %}?week={{ overview.week_start|date:'Y-m-d' }}">
+                    <button type="button"
+                            class="btn btn-sm btn-outline-warning w-100 text-dark"
+                            data-confirm-form
+                            data-confirm-title="Retirer la demande en attente"
+                            data-confirm-message="Voulez-vous retirer votre demande en attente d'arbitrage pour le {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }} ?"
+                            data-confirm-btn="Retirer ma demande"
+                            data-confirm-variant="btn-warning">
+                        <i class="bi bi-hourglass-split me-1"></i>Retirer (en attente)
+                    </button>
+                </form>
                 {% elif day.can_book %}
                 {% if day.equity_info %}
                 <div class="small text-muted mb-2" style="font-size: 0.72rem;" title="{{ day.equity_info.explanation }}">
@@ -128,6 +155,17 @@
                     {% csrf_token %}
                     <input type="hidden" name="date" value="{{ day.date|date:'Y-m-d' }}">
                     <input type="hidden" name="next" value="{% url 'telework:reservations' %}?week={{ overview.week_start|date:'Y-m-d' }}">
+                    {% if day.requires_arbitration %}
+                    <button type="button"
+                            class="btn btn-sm btn-warning w-100 fw-semibold"
+                            data-confirm-form
+                            data-confirm-title="Demander la dernière place (arbitrage)"
+                            data-confirm-message="Il ne reste qu'une seule place le {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }}. Votre demande sera mise en attente jusqu'à l'arbitrage du {{ day.arbitration_cutoff_local|date:'d/m/Y à H:i' }}."
+                            data-confirm-btn="Soumettre ma demande"
+                            data-confirm-variant="btn-warning">
+                        <i class="bi bi-hourglass-split me-1"></i>Demander (arbitrage)
+                    </button>
+                    {% else %}
                     <button type="button"
                             class="btn btn-sm btn-primary w-100 fw-semibold"
                             data-confirm-form
@@ -136,6 +174,7 @@
                             data-confirm-btn="Confirmer la réservation">
                         <i class="bi bi-check2-circle me-1"></i>Réserver ce jour
                     </button>
+                    {% endif %}
                 </form>
                 {% else %}
                 <button type="button" class="btn btn-sm btn-light border w-100 text-muted" disabled>
@@ -170,7 +209,15 @@
                         <tr>
                             <td class="fw-semibold st-tabular">{{ res.date|date:"l d/m/Y"|capfirst }}</td>
                             <td class="st-tabular">S{{ res.weekly_rotation.iso_week }}/{{ res.weekly_rotation.iso_year }}</td>
-                            <td><span class="badge bg-success-subtle text-success">{{ res.get_status_display }}</span></td>
+                            <td>
+                                {% if res.status == 'PENDING' %}
+                                <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">
+                                    {{ res.get_status_display }}
+                                </span>
+                                {% else %}
+                                <span class="badge bg-success-subtle text-success">{{ res.get_status_display }}</span>
+                                {% endif %}
+                            </td>
                             <td class="text-end text-nowrap">
                                 <form method="post" action="{% url 'telework:reservation_modify' res.pk %}" class="d-inline-flex align-items-center gap-1 m-0 me-1">
                                     {% csrf_token %}

@@ -82,6 +82,16 @@ def compute_priority_window(
     return starts_at, deadline_at
 
 
+def compute_arbitration_cutoff(
+    target_date: date,
+    days_before: int = 1,
+    cutoff_time: time = time(14, 0),
+) -> datetime:
+    """Calcule l'échéance d'arbitrage (par défaut J-1 à 14:00 Europe/Brussels)."""
+    cutoff_date = target_date - timedelta(days=days_before)
+    return datetime.combine(cutoff_date, cutoff_time, tzinfo=BRUSSELS_TZ)
+
+
 def format_date_fr(target_date: date) -> str:
     return f"{target_date:%d/%m/%Y}"
 

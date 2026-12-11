@@ -18,6 +18,7 @@ from .reservation_service import (
     declare_absence,
     get_week_overview,
     modify_reservation,
+    settle_pending_reservations_for_date,
 )
 from .rotation_service import (
     ensure_weekly_rotation,
@@ -55,6 +56,7 @@ __all__ = [
     "release_priority_manually",
     "remove_employee_from_rotation",
     "resolve_slot_contention",
+    "settle_pending_reservations_for_date",
     "sync_employee_rotation_membership",
     "sync_rotation_status_locked",
     "update_own_leave",
