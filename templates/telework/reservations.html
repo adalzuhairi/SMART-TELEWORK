@@ -6,7 +6,7 @@
         <h1 class="h3 fw-bold mb-1">Réserver mes jours de télétravail</h1>
         <p class="text-muted mb-0 st-tabular">
             Semaine {{ overview.iso_week }} ({{ overview.week_start|date:"d/m/Y" }} au {{ overview.week_end|date:"d/m/Y" }})
-            · Votre quota : <strong>{{ user_booked_count }} / {{ overview.weekly_limit }}</strong>
+            · Votre quota autorisé : <strong>{{ user_booked_count }} / {{ effective_weekly_limit }}</strong>
         </p>
     </div>
     <div class="btn-group">
@@ -15,6 +15,21 @@
         <a href="?week={{ next_week|date:'Y-m-d' }}" class="btn btn-light border"><i class="bi bi-chevron-right"></i></a>
     </div>
 </div>
+
+{% if leave_profile.warnings %}
+<div class="alert alert-info border-0 shadow-sm mb-4">
+    <div class="d-flex justify-content-between align-items-start gap-2">
+        <div>
+            {% for warn in leave_profile.warnings %}
+            <div class="small {% if not forloop.last %}mb-1{% endif %}">
+                <i class="bi bi-calendar2-minus me-1"></i>{{ warn }}
+            </div>
+            {% endfor %}
+        </div>
+        <a href="{% url 'telework:my_leaves' %}" class="btn btn-sm btn-light border text-nowrap">Mes congés</a>
+    </div>
+</div>
+{% endif %}
 
 {% if priority_blocks_user %}
 <div class="alert alert-warning d-flex align-items-center justify-content-between gap-2 shadow-sm border-0 mb-4">
@@ -101,6 +116,14 @@
                     </button>
                 </form>
                 {% elif day.can_book %}
+                {% if day.equity_info %}
+                <div class="small text-muted mb-2" style="font-size: 0.72rem;" title="{{ day.equity_info.explanation }}">
+                    <span class="badge {{ day.equity_info.priority_badge }}">{{ day.equity_info.priority_level }}</span>
+                    {% if day.equity_info.had_same_weekday_last_week %}
+                    <span>(obtenu la semaine passée)</span>
+                    {% endif %}
+                </div>
+                {% endif %}
                 <form method="post" action="{% url 'telework:reservation_create' %}" class="m-0">
                     {% csrf_token %}
                     <input type="hidden" name="date" value="{{ day.date|date:'Y-m-d' }}">
@@ -148,7 +171,12 @@
                             <td class="fw-semibold st-tabular">{{ res.date|date:"l d/m/Y"|capfirst }}</td>
                             <td class="st-tabular">S{{ res.weekly_rotation.iso_week }}/{{ res.weekly_rotation.iso_year }}</td>
                             <td><span class="badge bg-success-subtle text-success">{{ res.get_status_display }}</span></td>
-                            <td class="text-end">
+                            <td class="text-end text-nowrap">
+                                <form method="post" action="{% url 'telework:reservation_modify' res.pk %}" class="d-inline-flex align-items-center gap-1 m-0 me-1">
+                                    {% csrf_token %}
+                                    <input type="date" name="new_date" class="form-control form-control-sm" style="width: 132px;" required>
+                                    <button type="submit" class="btn btn-sm btn-light border" title="Déplacer vers cette date">Déplacer</button>
+                                </form>
                                 <form method="post" action="{% url 'telework:reservation_cancel' res.pk %}" class="m-0 d-inline">
                                     {% csrf_token %}
                                     <button type="button"

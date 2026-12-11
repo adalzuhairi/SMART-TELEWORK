@@ -27,21 +27,31 @@ from apps.telework.forms import (
     PublicHolidayForm,
     RotationConfigurationForm,
     RotationOverrideForm,
+    SelfLeaveForm,
 )
 from apps.telework.models import Absence, PublicHoliday, Reservation, WeeklyRotation
 from apps.telework.services import (
     AbsenceConflictError,
     BusinessRuleError,
+    cancel_own_leave,
     cancel_reservation,
     create_reservation,
     declare_absence,
+    declare_own_leave,
     ensure_weekly_rotation,
     get_effective_rotation_status,
+    get_employee_week_leave_profile,
+    get_equity_dashboard_data,
     get_or_create_active_config,
     get_rotation_order,
     get_week_overview,
+    modify_reservation,
     override_weekly_rotation,
+    rank_candidates_for_date,
     release_priority_manually,
+    remove_employee_from_rotation,
+    sync_employee_rotation_membership,
+    update_own_leave,
     update_rotation_configuration,
 )
 from apps.telework.services.export_service import (
@@ -227,15 +237,17 @@ def reservations_view(request):
         return redirect("telework:dashboard")
 
     overview = get_week_overview(week_start, now=now)
+    leave_profile = get_employee_week_leave_profile(
+        request.user,
+        week_start,
+        config_max_days=overview["weekly_limit"],
+    )
     user_week_reservations = [
         r for r in overview["reservations"] if r.employee_id == request.user.pk
     ]
     user_booked_dates = {r.date for r in user_week_reservations}
-    user_absent_dates = {
-        d["date"]
-        for d in overview["days"]
-        if any(a.employee_id == request.user.pk for a in d["absences"])
-    }
+    user_absent_dates = set(leave_profile["leave_days"])
+    user_adjacent_forbidden_dates = set(leave_profile["adjacent_forbidden_days"])
 
     upcoming_reservations = (
         Reservation.objects.filter(
@@ -255,9 +267,10 @@ def reservations_view(request):
         not overview["rotation"].is_priority_released
         and request.user.pk != overview["rotation"].priority_employee_id
     )
-    weekly_limit_reached = len(user_week_reservations) >= overview["weekly_limit"]
+    effective_weekly_limit = min(overview["weekly_limit"], leave_profile["allowed_weekly_quota"])
+    weekly_limit_reached = len(user_week_reservations) >= effective_weekly_limit
 
-    # Enrichit chaque jour avec le statut de réservabilité pour l'utilisateur courant
+    # Enrichit chaque jour avec le statut de réservabilité et l'indicateur d'équité (non bloquant)
     enriched_days = []
     for d in overview["days"]:
         reason = ""
@@ -270,7 +283,13 @@ def reservations_view(request):
             reason = f"Jour férié ({d['holiday'].name})"
         elif d["date"] in user_absent_dates:
             can_book = False
-            reason = "Vous êtes déclaré(e) absent(e)"
+            reason = "Congé déclaré"
+        elif leave_profile["allowed_weekly_quota"] == 0:
+            can_book = False
+            reason = "Aucun télétravail (2+ jours de congé)"
+        elif d["date"] in user_adjacent_forbidden_dates:
+            can_book = False
+            reason = "Jour adjacent au congé (interdit)"
         elif d["date"] in user_booked_dates:
             can_book = False
             reason = "Déjà réservé"
@@ -284,6 +303,11 @@ def reservations_view(request):
             can_book = False
             reason = "Complet"
 
+        equity_info = None
+        if can_book and request.user.is_in_rotation:
+            ranking = rank_candidates_for_date(d["date"], candidates=overview["team_employees"])
+            equity_info = next((r for r in ranking if r["employee"].pk == request.user.pk), None)
+
         user_res = next((r for r in d["reservations"] if r.employee_id == request.user.pk), None)
         enriched_days.append(
             {
@@ -291,18 +315,21 @@ def reservations_view(request):
                 "can_book": can_book,
                 "disabled_reason": reason,
                 "user_reservation": user_res,
+                "equity_info": equity_info,
             }
         )
 
     context = {
         "active_nav": "reservations",
         "overview": overview,
+        "leave_profile": leave_profile,
+        "effective_weekly_limit": effective_weekly_limit,
         "enriched_days": enriched_days,
         "prev_week": week_start - timedelta(days=7),
         "next_week": week_start + timedelta(days=7),
         "current_week": get_week_start(today),
         "user_booked_count": len(user_week_reservations),
-        "user_remaining_weekly": max(0, overview["weekly_limit"] - len(user_week_reservations)),
+        "user_remaining_weekly": max(0, effective_weekly_limit - len(user_week_reservations)),
         "priority_blocks_user": priority_blocks_user,
         "can_release_priority": (
             not overview["rotation"].is_priority_released
@@ -366,6 +393,163 @@ def cancel_reservation_action(request, pk: int):
     except BusinessRuleError as exc:
         messages.error(request, exc.message)
     return redirect(next_url)
+
+
+@login_required
+@require_POST
+def modify_reservation_action(request, pk: int):
+    new_date_raw = request.POST.get("new_date", "").strip()
+    notes = request.POST.get("notes", "")
+    next_url = _safe_redirect_target(request, "telework:reservations")
+    try:
+        new_date = date.fromisoformat(new_date_raw)
+    except ValueError:
+        messages.error(request, "Nouvelle date invalide.")
+        return redirect(next_url)
+
+    try:
+        res = modify_reservation(
+            reservation_id=pk,
+            new_date=new_date,
+            actor=request.user,
+            notes=notes,
+        )
+        messages.success(
+            request,
+            f"Réservation déplacée au {format_date_fr(res.date)}.",
+        )
+    except BusinessRuleError as exc:
+        messages.error(request, exc.message)
+    return redirect(next_url)
+
+
+@login_required
+def my_leaves_view(request):
+    """Espace personnel « Mes congés » : déclaration autonome, règles et suivi."""
+    now = get_now()
+    today = now.date()
+    current_monday = get_week_start(today)
+    next_monday = current_monday + timedelta(days=7)
+
+    if request.method == "POST":
+        form = SelfLeaveForm(request.POST)
+        if form.is_valid():
+            try:
+                absence = declare_own_leave(
+                    employee=request.user,
+                    start_date=form.cleaned_data["start_date"],
+                    end_date=form.cleaned_data["end_date"],
+                    actor=request.user,
+                    reason=form.cleaned_data["reason"],
+                    now=now,
+                )
+                messages.success(
+                    request,
+                    f"Congé validé automatiquement du {format_date_fr(absence.start_date)} au {format_date_fr(absence.end_date)}.",
+                )
+                return redirect("telework:my_leaves")
+            except AbsenceConflictError as exc:
+                messages.error(request, exc.message)
+            except BusinessRuleError as exc:
+                messages.error(request, exc.message)
+    else:
+        form = SelfLeaveForm()
+
+    active_leaves = list(
+        Absence.objects.filter(employee=request.user, is_active=True).order_by("-start_date")
+    )
+    cancelled_leaves = list(
+        Absence.objects.filter(employee=request.user, is_active=False).order_by("-start_date")[:10]
+    )
+    current_profile = get_employee_week_leave_profile(request.user, current_monday)
+    next_profile = get_employee_week_leave_profile(request.user, next_monday)
+    current_booked = Reservation.objects.filter(
+        employee=request.user,
+        week_start_date=current_monday,
+        status=Reservation.Status.CONFIRMED,
+    ).count()
+    next_booked = Reservation.objects.filter(
+        employee=request.user,
+        week_start_date=next_monday,
+        status=Reservation.Status.CONFIRMED,
+    ).count()
+
+    return render(
+        request,
+        "telework/my_leaves.html",
+        {
+            "active_nav": "my_leaves",
+            "form": form,
+            "active_leaves": active_leaves,
+            "cancelled_leaves": cancelled_leaves,
+            "current_profile": current_profile,
+            "next_profile": next_profile,
+            "current_remaining": max(0, current_profile["allowed_weekly_quota"] - current_booked),
+            "next_remaining": max(0, next_profile["allowed_weekly_quota"] - next_booked),
+            "today": today,
+        },
+    )
+
+
+@login_required
+def my_leave_edit_view(request, pk: int):
+    """Modification d'un congé personnel par son propriétaire (ou un administrateur)."""
+    absence = get_object_or_404(Absence, pk=pk)
+    if absence.employee_id != request.user.pk and not request.user.is_admin_role:
+        from django.core.exceptions import PermissionDenied
+
+        raise PermissionDenied("Vous ne pouvez modifier que vos propres congés.")
+
+    if request.method == "POST":
+        form = SelfLeaveForm(request.POST)
+        if form.is_valid():
+            try:
+                updated = update_own_leave(
+                    absence_id=absence.pk,
+                    start_date=form.cleaned_data["start_date"],
+                    end_date=form.cleaned_data["end_date"],
+                    actor=request.user,
+                    reason=form.cleaned_data["reason"],
+                )
+                messages.success(
+                    request,
+                    f"Congé mis à jour ({format_date_fr(updated.start_date)} → {format_date_fr(updated.end_date)}).",
+                )
+                return redirect("telework:my_leaves")
+            except (AbsenceConflictError, BusinessRuleError) as exc:
+                messages.error(request, exc.message)
+    else:
+        form = SelfLeaveForm(
+            initial={
+                "start_date": absence.start_date,
+                "end_date": absence.end_date,
+                "reason": absence.reason,
+            }
+        )
+
+    return render(
+        request,
+        "telework/my_leave_edit.html",
+        {"form": form, "absence": absence, "active_nav": "my_leaves"},
+    )
+
+
+@login_required
+@require_POST
+def my_leave_cancel_action(request, pk: int):
+    try:
+        absence = cancel_own_leave(absence_id=pk, actor=request.user)
+        messages.success(
+            request,
+            f"Congé du {format_date_fr(absence.start_date)} au {format_date_fr(absence.end_date)} annulé.",
+        )
+    except BusinessRuleError as exc:
+        if exc.code == "UNAUTHORIZED":
+            from django.core.exceptions import PermissionDenied
+
+            raise PermissionDenied(exc.message)
+        messages.error(request, exc.message)
+    return redirect("telework:my_leaves")
 
 
 @login_required
@@ -479,6 +663,10 @@ def admin_dashboard_view(request):
     )
     employee_create_form = EmployeeAdminCreateForm()
 
+    equity_day_raw = request.GET.get("equity_day", "").strip()
+    equity_day = int(equity_day_raw) if equity_day_raw in {"0", "1", "2", "3", "4"} else None
+    equity_dashboard = get_equity_dashboard_data(reference_date=today, weekday=equity_day)
+
     context = {
         "active_nav": "admin",
         "config": config,
@@ -488,6 +676,7 @@ def admin_dashboard_view(request):
         "absences": absences,
         "recent_reservations": recent_reservations,
         "upcoming_rotations": upcoming_rotations,
+        "equity_dashboard": equity_dashboard,
         "config_form": config_form,
         "holiday_form": holiday_form,
         "absence_form": absence_form,
@@ -588,6 +777,7 @@ def admin_employee_edit(request, pk: int):
                     locked_emp = Employee.objects.select_for_update().get(pk=emp.pk)
                     prev_active = locked_emp.is_active
                     prev_superuser = locked_emp.is_superuser
+                    prev_role = locked_emp.role
                     form = EmployeeAdminUpdateForm(request.POST, instance=locked_emp)
                     if not form.is_valid():
                         raise AccountRuleError("INVALID_FORM", "Données du formulaire invalides.")
@@ -601,6 +791,9 @@ def admin_employee_edit(request, pk: int):
                             )
                         updated.is_staff = True
                         updated.is_superuser = True
+                        if prev_role != Employee.Role.ADMIN:
+                            updated.is_in_rotation = False
+                            updated.rotation_order = None
                     else:
                         updated.is_staff = False
                         updated.is_superuser = False
@@ -639,6 +832,7 @@ def admin_employee_edit(request, pk: int):
                             )
                         ),
                     )
+                sync_employee_rotation_membership(employee=updated, actor=request.user)
             except AccountRuleError as exc:
                 messages.error(request, exc.message)
                 return render(
@@ -678,11 +872,27 @@ def admin_employee_toggle_active(request, pk: int):
     emp = get_object_or_404(Employee, pk=pk)
     try:
         updated = toggle_employee_active_status(target_user=emp, actor=request.user)
+        sync_employee_rotation_membership(employee=updated, actor=request.user)
         messages.success(
             request,
             f"Le compte de {updated.get_display_name()} a été {'activé' if updated.is_active else 'désactivé'}.",
         )
     except AccountRuleError as exc:
+        messages.error(request, exc.message)
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_remove_from_rotation(request, pk: int):
+    emp = get_object_or_404(Employee, pk=pk)
+    try:
+        remove_employee_from_rotation(employee=emp, actor=request.user)
+        messages.success(
+            request,
+            f"{emp.get_display_name()} a été retiré(e) de l'ordre de rotation (semaines futures).",
+        )
+    except BusinessRuleError as exc:
         messages.error(request, exc.message)
     return redirect("telework:admin_dashboard")
 

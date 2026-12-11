@@ -366,6 +366,173 @@ def release_priority_manually(
     return rotation
 
 
+def _refresh_future_rotations_after_order_change(
+    config: RotationConfiguration,
+    current_monday: date,
+    *,
+    removed_employee: Employee | None = None,
+) -> None:
+    """
+    Met à jour les semaines futures strictement à venir sans réservation ni correction manuelle.
+    Si aucun collaborateur n'est plus dans la rotation, supprime les semaines vides générées
+    pour le collaborateur retiré sans jamais toucher aux semaines passées ou réservées.
+    """
+    remaining_order = get_rotation_order(config)
+    future_upcoming = (
+        WeeklyRotation.objects.select_for_update()
+        .filter(
+            week_start_date__gt=current_monday,
+            status=WeeklyRotation.Status.UPCOMING,
+            is_manual_override=False,
+        )
+        .order_by("week_start_date")
+    )
+    for wr in future_upcoming:
+        if wr.reservations.exists():
+            continue
+        if not remaining_order:
+            if removed_employee and wr.priority_employee_id == removed_employee.pk:
+                wr.delete()
+            continue
+        new_emp = _compute_priority_employee_for_week(config, wr.week_start_date)
+        starts_at, deadline_at = compute_priority_window(
+            wr.week_start_date,
+            config.priority_deadline_weekday,
+            config.priority_deadline_time,
+        )
+        wr.priority_employee = new_emp
+        wr.priority_starts_at = starts_at
+        wr.priority_deadline_at = deadline_at
+        wr.max_days_per_week_snapshot = config.max_days_per_week
+        wr.save(
+            update_fields=[
+                "priority_employee",
+                "priority_starts_at",
+                "priority_deadline_at",
+                "max_days_per_week_snapshot",
+                "updated_at",
+            ]
+        )
+
+    if removed_employee is not None:
+        current_wr = (
+            WeeklyRotation.objects.select_for_update()
+            .filter(
+                week_start_date=current_monday,
+                priority_employee=removed_employee,
+                is_manual_override=False,
+            )
+            .first()
+        )
+        if current_wr is not None and not current_wr.reservations.exists():
+            if remaining_order:
+                current_wr.priority_employee = _compute_priority_employee_for_week(
+                    config, current_monday
+                )
+                current_wr.save(update_fields=["priority_employee", "updated_at"])
+            else:
+                current_wr.delete()
+
+
+def remove_employee_from_rotation(
+    *,
+    employee: Employee,
+    actor: Employee,
+    now: datetime | None = None,
+) -> None:
+    """Retire un utilisateur de l'ordre de rotation (semaines futures uniquement)."""
+    if not actor.is_admin_role:
+        raise BusinessRuleError("UNAUTHORIZED", "Action réservée aux administrateurs.")
+
+    current_now = get_now(now)
+    current_monday = get_week_start(current_now.date())
+
+    with transaction.atomic():
+        locked_emp = Employee.objects.select_for_update().get(pk=employee.pk)
+        config = get_or_create_active_config()
+        prev_order = [e.get_display_name() for e in get_rotation_order(config)]
+        had_entry = RotationOrderEntry.objects.filter(
+            configuration=config, employee=locked_emp
+        ).exists()
+
+        locked_emp.is_in_rotation = False
+        locked_emp.rotation_order = None
+        locked_emp.save(update_fields=["is_in_rotation", "rotation_order"])
+
+        RotationOrderEntry.objects.filter(configuration=config, employee=locked_emp).delete()
+        remaining_entries = list(
+            RotationOrderEntry.objects.filter(
+                configuration=config,
+                employee__is_active=True,
+                employee__is_in_rotation=True,
+            )
+            .select_related("employee")
+            .order_by("position", "id")
+        )
+        for pos, entry in enumerate(remaining_entries, start=1):
+            if entry.position != pos:
+                entry.position = pos
+                entry.save(update_fields=["position"])
+            if entry.employee.rotation_order != pos:
+                entry.employee.rotation_order = pos
+                entry.employee.save(update_fields=["rotation_order"])
+
+        _refresh_future_rotations_after_order_change(
+            config, current_monday, removed_employee=locked_emp
+        )
+
+        if had_entry:
+            record_audit(
+                actor=actor,
+                action=AuditLog.Action.ROTATION_UPDATED,
+                target_type="RotationOrderEntry",
+                target_id=str(locked_emp.pk),
+                target_employee=locked_emp,
+                previous_data={"order": prev_order},
+                new_data={"order": [e.employee.get_display_name() for e in remaining_entries]},
+                details=f"{locked_emp.get_display_name()} retiré(e) de l'ordre de rotation.",
+            )
+
+
+def sync_employee_rotation_membership(
+    *,
+    employee: Employee,
+    actor: Employee,
+    now: datetime | None = None,
+) -> None:
+    """Synchronise automatiquement l'appartenance d'un utilisateur à la rotation active."""
+    current_now = get_now(now)
+    current_monday = get_week_start(current_now.date())
+
+    if not employee.is_active or not employee.is_in_rotation:
+        if (
+            employee.rotation_order is not None
+            or RotationOrderEntry.objects.filter(employee=employee).exists()
+        ):
+            remove_employee_from_rotation(employee=employee, actor=actor, now=current_now)
+        return
+
+    with transaction.atomic():
+        config = get_or_create_active_config()
+        if not RotationOrderEntry.objects.filter(configuration=config, employee=employee).exists():
+            max_pos = (
+                RotationOrderEntry.objects.filter(configuration=config)
+                .order_by("-position")
+                .values_list("position", flat=True)
+                .first()
+                or 0
+            )
+            new_pos = max_pos + 1
+            RotationOrderEntry.objects.create(
+                configuration=config,
+                employee=employee,
+                position=new_pos,
+            )
+            employee.rotation_order = new_pos
+            employee.save(update_fields=["rotation_order"])
+            _refresh_future_rotations_after_order_change(config, current_monday)
+
+
 def update_rotation_configuration(
     *,
     actor: Employee,
@@ -433,38 +600,7 @@ def update_rotation_configuration(
             emp.rotation_order = pos
             emp.save(update_fields=["rotation_order"])
 
-        # Met à jour uniquement les semaines futures strictement à venir, sans réservation ni correction manuelle
-        future_upcoming = (
-            WeeklyRotation.objects.select_for_update()
-            .filter(
-                week_start_date__gt=current_monday,
-                status=WeeklyRotation.Status.UPCOMING,
-                is_manual_override=False,
-            )
-            .order_by("week_start_date")
-        )
-        for wr in future_upcoming:
-            if wr.reservations.exists():
-                continue
-            new_emp = _compute_priority_employee_for_week(config, wr.week_start_date)
-            starts_at, deadline_at = compute_priority_window(
-                wr.week_start_date,
-                config.priority_deadline_weekday,
-                config.priority_deadline_time,
-            )
-            wr.priority_employee = new_emp
-            wr.priority_starts_at = starts_at
-            wr.priority_deadline_at = deadline_at
-            wr.max_days_per_week_snapshot = config.max_days_per_week
-            wr.save(
-                update_fields=[
-                    "priority_employee",
-                    "priority_starts_at",
-                    "priority_deadline_at",
-                    "max_days_per_week_snapshot",
-                    "updated_at",
-                ]
-            )
+        _refresh_future_rotations_after_order_change(config, current_monday)
 
         # Met à jour la capacité journalière maximale sur les verrous futurs uniquement
         DailyCapacityLock.objects.filter(date__gte=today).update(

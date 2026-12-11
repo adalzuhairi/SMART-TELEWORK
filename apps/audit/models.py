@@ -7,6 +7,7 @@ class AuditLog(models.Model):
 
     class Action(models.TextChoices):
         RESERVATION_CREATED = "RESERVATION_CREATED", "Réservation confirmée"
+        RESERVATION_UPDATED = "RESERVATION_UPDATED", "Réservation modifiée"
         RESERVATION_CANCELLED = "RESERVATION_CANCELLED", "Réservation annulée"
         RESERVATION_REJECTED = "RESERVATION_REJECTED", "Réservation refusée"
         PRIORITY_ACTIVATED = "PRIORITY_ACTIVATED", "Priorité activée"
@@ -16,8 +17,10 @@ class AuditLog(models.Model):
         PRIORITY_SKIPPED = "PRIORITY_SKIPPED", "Tour de rotation sauté"
         ROTATION_UPDATED = "ROTATION_UPDATED", "Configuration de rotation modifiée"
         ROTATION_OVERRIDDEN = "ROTATION_OVERRIDDEN", "Rotation hebdomadaire corrigée"
-        ABSENCE_DECLARED = "ABSENCE_DECLARED", "Absence déclarée"
-        ABSENCE_CANCELLED = "ABSENCE_CANCELLED", "Absence annulée"
+        ABSENCE_DECLARED = "ABSENCE_DECLARED", "Congé / absence déclaré(e)"
+        ABSENCE_UPDATED = "ABSENCE_UPDATED", "Congé / absence modifié(e)"
+        ABSENCE_CANCELLED = "ABSENCE_CANCELLED", "Congé / absence annulé(e)"
+        ADMIN_EXCEPTION = "ADMIN_EXCEPTION", "Exception administrative"
         HOLIDAY_CREATED = "HOLIDAY_CREATED", "Jour férié ajouté"
         HOLIDAY_DELETED = "HOLIDAY_DELETED", "Jour férié supprimé"
         CONFIG_UPDATED = "CONFIG_UPDATED", "Paramètres modifiés"

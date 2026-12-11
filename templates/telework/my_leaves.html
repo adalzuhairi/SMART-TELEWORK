@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Mes congés — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Mes congés</h1>
+        <p class="text-muted mb-0">Déclarez, modifiez ou annulez vos congés en toute autonomie. Les règles de télétravail s'appliquent automatiquement.</p>
+    </div>
+    <a href="{% url 'telework:reservations' %}" class="btn btn-outline-primary">
+        <i class="bi bi-calendar-check me-1"></i>Gérer mes réservations
+    </a>
+</div>
+
+<div class="row g-4 mb-4">
+    <!-- Formulaire de déclaration autonome -->
+    <div class="col-lg-5">
+        <div class="st-card h-100">
+            <div class="st-card-header">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-plus-circle me-2 text-primary"></i>Déclarer un congé</h2>
+            </div>
+            <div class="st-card-body">
+                <form method="post">
+                    {% csrf_token %}
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold" for="{{ form.start_date.id_for_label }}">{{ form.start_date.label }}</label>
+                            {{ form.start_date }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold" for="{{ form.end_date.id_for_label }}">{{ form.end_date.label }}</label>
+                            {{ form.end_date }}
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small fw-semibold" for="{{ form.reason.id_for_label }}">{{ form.reason.label }}</label>
+                            {{ form.reason }}
+                            <div class="form-text small">Ce motif personnel reste strictement confidentiel vis-à-vis de vos collègues.</div>
+                        </div>
+                    </div>
+                    <div class="mt-3 p-3 rounded-3 bg-light border small text-muted">
+                        <div class="fw-semibold text-dark mb-1">Rappel des règles d'entreprise :</div>
+                        <ul class="mb-0 ps-3">
+                            <li><strong>1 jour de congé</strong> dans la semaine : maximum <strong>1 jour de télétravail</strong> ; le jour ouvrable précédent et suivant sont interdits.</li>
+                            <li><strong>2 jours de congé ou plus</strong> dans la semaine : <strong>aucun télétravail</strong> autorisé cette semaine-là.</li>
+                            <li>En cas de conflit avec une réservation existante, vous devrez d'abord la modifier ou l'annuler.</li>
+                        </ul>
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100 fw-semibold mt-3">
+                        <i class="bi bi-check2-circle me-1"></i>Enregistrer mon congé
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Droits calculés semaine courante & suivante -->
+    <div class="col-lg-7">
+        <div class="row g-4">
+            {% for label, prof, remaining in week_summaries %}{% endfor %}
+            <div class="col-12">
+                <div class="st-card">
+                    <div class="st-card-header">
+                        <h2 class="h6 fw-bold mb-0">Semaine en cours (du {{ current_profile.week_start|date:"d/m/Y" }})</h2>
+                        <span class="badge bg-primary-subtle text-primary st-tabular">
+                            Droit restant : {{ current_remaining }} / {{ current_profile.allowed_weekly_quota }} jour(s)
+                        </span>
+                    </div>
+                    <div class="st-card-body">
+                        {% for warn in current_profile.warnings %}
+                        <div class="alert alert-warning py-2 small mb-2">{{ warn }}</div>
+                        {% endfor %}
+                        <div class="row g-2 small">
+                            <div class="col-md-4">
+                                <div class="text-muted">Congés déclarés</div>
+                                <div class="fw-semibold st-tabular">
+                                    {% for d in current_profile.leave_days %}{{ d|date:"d/m" }}{% if not forloop.last %}, {% endif %}{% empty %}Aucun{% endfor %}
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="text-muted">Jours interdits (adjacents / quota)</div>
+                                <div class="fw-semibold text-danger st-tabular">
+                                    {% for d in current_profile.forbidden_days %}{{ d|date:"l d/m"|capfirst }}{% if not forloop.last %}, {% endif %}{% empty %}Aucun{% endfor %}
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="text-muted">Jours autorisés au télétravail</div>
+                                <div class="fw-semibold text-success st-tabular">
+                                    {% for d in current_profile.allowed_days %}{{ d|date:"l d/m"|capfirst }}{% if not forloop.last %}, {% endif %}{% empty %}Aucun{% endfor %}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-12">
+                <div class="st-card">
+                    <div class="st-card-header">
+                        <h2 class="h6 fw-bold mb-0">Semaine prochaine (du {{ next_profile.week_start|date:"d/m/Y" }})</h2>
+                        <span class="badge bg-info-subtle text-info-emphasis st-tabular">
+                            Droit restant : {{ next_remaining }} / {{ next_profile.allowed_weekly_quota }} jour(s)
+                        </span>
+                    </div>
+                    <div class="st-card-body">
+                        {% for warn in next_profile.warnings %}
+                        <div class="alert alert-warning py-2 small mb-2">{{ warn }}</div>
+                        {% endfor %}
+                        <div class="row g-2 small">
+                            <div class="col-md-4">
+                                <div class="text-muted">Congés déclarés</div>
+                                <div class="fw-semibold st-tabular">
+                                    {% for d in next_profile.leave_days %}{{ d|date:"d/m" }}{% if not forloop.last %}, {% endif %}{% empty %}Aucun{% endfor %}
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="text-muted">Jours interdits</div>
+                                <div class="fw-semibold text-danger st-tabular">
+                                    {% for d in next_profile.forbidden_days %}{{ d|date:"l d/m"|capfirst }}{% if not forloop.last %}, {% endif %}{% empty %}Aucun{% endfor %}
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="text-muted">Jours autorisés au télétravail</div>
+                                <div class="fw-semibold text-success st-tabular">
+                                    {% for d in next_profile.allowed_days %}{{ d|date:"l d/m"|capfirst }}{% if not forloop.last %}, {% endif %}{% empty %}Aucun{% endfor %}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Liste des congés personnels -->
+<div class="st-card">
+    <div class="st-card-header">
+        <h2 class="h6 fw-bold mb-0">Mes congés déclarés</h2>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Début</th>
+                    <th>Fin</th>
+                    <th>Motif personnel</th>
+                    <th>Statut</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for ab in active_leaves %}
+                <tr>
+                    <td class="st-tabular fw-semibold">{{ ab.start_date|date:"d/m/Y" }}</td>
+                    <td class="st-tabular fw-semibold">{{ ab.end_date|date:"d/m/Y" }}</td>
+                    <td class="text-muted">{{ ab.reason|default:"-" }}</td>
+                    <td><span class="badge bg-success-subtle text-success">Validé</span></td>
+                    <td class="text-end text-nowrap">
+                        <a href="{% url 'telework:my_leave_edit' ab.pk %}" class="btn btn-sm btn-light border">Modifier</a>
+                        <form method="post" action="{% url 'telework:my_leave_cancel' ab.pk %}" class="d-inline m-0">
+                            {% csrf_token %}
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-danger"
+                                    data-confirm-form
+                                    data-confirm-title="Annuler ce congé"
+                                    data-confirm-message="Confirmez-vous l'annulation de votre congé du {{ ab.start_date|date:'d/m/Y' }} au {{ ab.end_date|date:'d/m/Y' }} ? Vos droits de télétravail seront recalculés."
+                                    data-confirm-btn="Annuler le congé"
+                                    data-confirm-variant="btn-danger">
+                                Annuler
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="5" class="text-center text-muted py-4">Vous n'avez aucun congé actif enregistré.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

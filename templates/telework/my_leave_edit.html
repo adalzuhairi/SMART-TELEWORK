@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Modifier mon congé — Smart Telework{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-lg-6">
+        <div class="st-card">
+            <div class="st-card-header">
+                <h1 class="h5 fw-bold mb-0">Modifier mon congé</h1>
+                <a href="{% url 'telework:my_leaves' %}" class="btn btn-sm btn-light border">Retour</a>
+            </div>
+            <div class="st-card-body">
+                <form method="post">
+                    {% csrf_token %}
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold" for="{{ form.start_date.id_for_label }}">{{ form.start_date.label }}</label>
+                            {{ form.start_date }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold" for="{{ form.end_date.id_for_label }}">{{ form.end_date.label }}</label>
+                            {{ form.end_date }}
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small fw-semibold" for="{{ form.reason.id_for_label }}">{{ form.reason.label }}</label>
+                            {{ form.reason }}
+                        </div>
+                    </div>
+                    <div class="mt-4 d-flex gap-2">
+                        <button type="submit" class="btn btn-primary fw-semibold">Enregistrer les modifications</button>
+                        <a href="{% url 'telework:my_leaves' %}" class="btn btn-light border">Annuler</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

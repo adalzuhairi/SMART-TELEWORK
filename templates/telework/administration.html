@@ -1,5 +1,65 @@
 {% extends "base.html" %}
-{% block title %}Administration — Smart Telework{% endblock %}
+{% block title %}Administration — Smart Telework<!-- 5. Équité et historique des télétravails -->
+<div class="st-card mt-4" id="equity-history">
+    <div class="st-card-header flex-wrap">
+        <div>
+            <h2 class="h6 fw-bold mb-0"><i class="bi bi-balance-scale me-2 text-primary"></i>Équité et historique des télétravails</h2>
+            <small class="text-muted">Classement transparent pour le jour sélectionné ({{ equity_dashboard.target_weekday_label }} {{ equity_dashboard.target_date|date:"d/m/Y" }}) — priorité réduite ne bloque jamais une place libre</small>
+        </div>
+        <div class="btn-group btn-group-sm">
+            {% for wd_idx, wd_label in equity_dashboard.weekday_choices %}
+            <a href="?equity_day={{ wd_idx }}#equity-history"
+               class="btn {% if equity_dashboard.target_weekday == wd_idx %}btn-primary{% else %}btn-light border{% endif %}">
+                {{ wd_label }}
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Rang</th>
+                    <th>Collaborateur</th>
+                    <th>Semaine précédente</th>
+                    <th class="text-center">Total 4 sem.</th>
+                    <th>Historique Lun / Mar / Mer / Jeu / Ven</th>
+                    <th>Niveau de priorité</th>
+                    <th>Explication des critères</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in equity_dashboard.entries %}
+                <tr>
+                    <td class="fw-bold st-tabular">#{{ item.rank }}</td>
+                    <td>
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="st-avatar st-avatar-sm" style="background-color: {{ item.employee.color_hex }};">{{ item.employee.initials }}</span>
+                            <strong>{{ item.employee.get_display_name }}</strong>
+                        </div>
+                    </td>
+                    <td class="st-tabular">
+                        {% if item.prev_week_labels %}
+                        {{ item.prev_week_labels|join:", " }}
+                        {% else %}
+                        <span class="text-muted">Aucun</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-center fw-bold st-tabular">{{ item.last_4_weeks_total }}</td>
+                    <td class="st-tabular">
+                        {{ item.weekday_counts.0 }} / {{ item.weekday_counts.1 }} / {{ item.weekday_counts.2 }} / {{ item.weekday_counts.3 }} / {{ item.weekday_counts.4 }}
+                    </td>
+                    <td><span class="badge {{ item.priority_badge }}">{{ item.priority_level }}</span></td>
+                    <td class="text-muted">{{ item.explanation }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="7" class="text-center text-muted py-4">Aucun collaborateur dans la rotation pour le moment.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
@@ -236,6 +296,13 @@
                                 <div class="btn-group btn-group-sm">
                                     <button type="button" class="btn btn-light border st-move-up" title="Monter"><i class="bi bi-arrow-up"></i></button>
                                     <button type="button" class="btn btn-light border st-move-down" title="Descendre"><i class="bi bi-arrow-down"></i></button>
+                                    <button type="button"
+                                            class="btn btn-outline-danger st-remove-rotation"
+                                            data-remove-url="{% url 'telework:admin_remove_from_rotation' emp.pk %}"
+                                            data-emp-name="{{ emp.get_display_name }}"
+                                            title="Retirer de la rotation">
+                                        <i class="bi bi-x-lg"></i>
+                                    </button>
                                 </div>
                             </li>
                             {% empty %}
@@ -245,6 +312,9 @@
                     </div>
 
                     <button type="submit" class="btn btn-primary btn-sm fw-semibold">Enregistrer la configuration</button>
+                </form>
+                <form method="post" id="stRemoveRotationHiddenForm" class="d-none">
+                    {% csrf_token %}
                 </form>
             </div>
         </div>
@@ -547,6 +617,66 @@
         </div>
     </div>
 </div>
+<!-- 5. Équité et historique des télétravails -->
+<div class="st-card mt-4" id="equity-history">
+    <div class="st-card-header flex-wrap">
+        <div>
+            <h2 class="h6 fw-bold mb-0"><i class="bi bi-balance-scale me-2 text-primary"></i>Équité et historique des télétravails</h2>
+            <small class="text-muted">Classement transparent pour le jour sélectionné ({{ equity_dashboard.target_weekday_label }} {{ equity_dashboard.target_date|date:"d/m/Y" }}) — priorité réduite ne bloque jamais une place libre</small>
+        </div>
+        <div class="btn-group btn-group-sm">
+            {% for wd_idx, wd_label in equity_dashboard.weekday_choices %}
+            <a href="?equity_day={{ wd_idx }}#equity-history"
+               class="btn {% if equity_dashboard.target_weekday == wd_idx %}btn-primary{% else %}btn-light border{% endif %}">
+                {{ wd_label }}
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Rang</th>
+                    <th>Collaborateur</th>
+                    <th>Semaine précédente</th>
+                    <th class="text-center">Total 4 sem.</th>
+                    <th>Historique Lun / Mar / Mer / Jeu / Ven</th>
+                    <th>Niveau de priorité</th>
+                    <th>Explication des critères</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in equity_dashboard.entries %}
+                <tr>
+                    <td class="fw-bold st-tabular">#{{ item.rank }}</td>
+                    <td>
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="st-avatar st-avatar-sm" style="background-color: {{ item.employee.color_hex }};">{{ item.employee.initials }}</span>
+                            <strong>{{ item.employee.get_display_name }}</strong>
+                        </div>
+                    </td>
+                    <td class="st-tabular">
+                        {% if item.prev_week_labels %}
+                        {{ item.prev_week_labels|join:", " }}
+                        {% else %}
+                        <span class="text-muted">Aucun</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-center fw-bold st-tabular">{{ item.last_4_weeks_total }}</td>
+                    <td class="st-tabular">
+                        {{ item.weekday_counts.0 }} / {{ item.weekday_counts.1 }} / {{ item.weekday_counts.2 }} / {{ item.weekday_counts.3 }} / {{ item.weekday_counts.4 }}
+                    </td>
+                    <td><span class="badge {{ item.priority_badge }}">{{ item.priority_level }}</span></td>
+                    <td class="text-muted">{{ item.explanation }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="7" class="text-center text-muted py-4">Aucun collaborateur dans la rotation pour le moment.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
 {% endblock %}
 
 {% block extra_js %}
@@ -573,6 +703,29 @@ document.addEventListener("DOMContentLoaded", () => {
                 list.insertBefore(item.nextElementSibling, item);
             }
             syncOrder();
+        });
+    }
+
+    // Retirer un membre directement depuis l'ordre de rotation (hors formulaire parent)
+    const removeForm = document.getElementById("stRemoveRotationHiddenForm");
+    if (removeForm) {
+        document.querySelectorAll(".st-remove-rotation").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const name = btn.dataset.empName || "ce membre";
+                if (window.confirm(`Retirer ${name} de l'ordre de rotation (semaines futures uniquement) ?`)) {
+                    removeForm.action = btn.dataset.removeUrl;
+                    removeForm.submit();
+                }
+            });
+        });
+    }
+
+    // Lors de la création d'un utilisateur, décocher automatiquement "Inclus dans la rotation" si le rôle choisi est Administrateur
+    const createRoleSelect = document.querySelector("#collapseAddEmployee select[name='role']");
+    const createRotationCheck = document.querySelector("#collapseAddEmployee input[name='is_in_rotation']");
+    if (createRoleSelect && createRotationCheck) {
+        createRoleSelect.addEventListener("change", () => {
+            createRotationCheck.checked = (createRoleSelect.value !== "ADMIN");
         });
     }
 });

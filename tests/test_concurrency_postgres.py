@@ -4,11 +4,13 @@ from threading import Barrier
 import pytest
 from django.db import close_old_connections, connection, connections
 
-from apps.telework.models import Reservation, WeeklyRotation
+from apps.telework.models import Absence, Reservation, WeeklyRotation
 from apps.telework.services import (
+    AbsenceConflictError,
     BusinessRuleError,
     cancel_reservation,
     create_reservation,
+    declare_own_leave,
     ensure_weekly_rotation,
     release_priority_manually,
 )
@@ -187,3 +189,95 @@ def test_concurrent_weekly_rotation_creation_postgresql(team_setup):
 
     assert len(set(ids)) == 1
     assert WeeklyRotation.objects.filter(week_start_date=w4).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="TEST 26 exige PostgreSQL pour valider la concurrence congé + réservation.",
+)
+def test_26_concurrent_leave_and_adjacent_reservation_postgresql(team_setup):
+    """
+    TEST 26 – Concurrence PostgreSQL :
+    Déclaration simultanée d'un congé le jeudi et d'une réservation le vendredi adjacent.
+    Le système ne doit jamais finir dans un état incohérent (congé + réservation adjacente actifs ensemble).
+    """
+    adem = team_setup["adem"]
+    w1 = team_setup["week1_monday"]
+    thu = w1 + timedelta(days=3)
+    fri = w1 + timedelta(days=4)
+    barrier = Barrier(2)
+
+    def book_friday():
+        close_old_connections()
+        barrier.wait(timeout=5)
+        try:
+            create_reservation(employee=adem, target_date=fri, actor=adem)
+            return "BOOKED"
+        except BusinessRuleError as exc:
+            return exc.code
+        finally:
+            connections.close_all()
+
+    def declare_thursday_leave():
+        close_old_connections()
+        barrier.wait(timeout=5)
+        try:
+            declare_own_leave(employee=adem, start_date=thu, end_date=thu, actor=adem)
+            return "LEAVE_SAVED"
+        except AbsenceConflictError:
+            return "LEAVE_CONFLICT"
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_book = pool.submit(book_friday)
+        f_leave = pool.submit(declare_thursday_leave)
+        book_out = f_book.result()
+        leave_out = f_leave.result()
+
+    has_leave = Absence.objects.filter(employee=adem, start_date=thu, is_active=True).exists()
+    has_fri_res = Reservation.objects.filter(employee=adem, date=fri, status=Reservation.Status.CONFIRMED).exists()
+
+    # Jamais les deux en même temps !
+    assert not (has_leave and has_fri_res)
+    assert (has_leave and book_out == "LEAVE_ADJACENT_FORBIDDEN") or (
+        has_fri_res and leave_out == "LEAVE_CONFLICT"
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="TEST 27 exige PostgreSQL pour valider l'atomicité des règles de congés.",
+)
+def test_27_concurrent_reservations_cannot_bypass_single_leave_limit_postgresql(team_setup):
+    """
+    TEST 27 – Concurrence PostgreSQL :
+    Avec 1 jour de congé le jeudi (quota = 1 jour TT), deux réservations simultanées lundi et mardi
+    ne peuvent jamais aboutir à 2 jours réservés.
+    """
+    adem = team_setup["adem"]
+    w1 = team_setup["week1_monday"]
+    declare_own_leave(employee=adem, start_date=w1 + timedelta(days=3), end_date=w1 + timedelta(days=3), actor=adem)
+    barrier = Barrier(2)
+
+    def attempt(target_date):
+        close_old_connections()
+        barrier.wait(timeout=5)
+        try:
+            create_reservation(employee=adem, target_date=target_date, actor=adem)
+            return "SUCCESS"
+        except BusinessRuleError as exc:
+            return exc.code
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        r1 = pool.submit(attempt, w1)
+        r2 = pool.submit(attempt, w1 + timedelta(days=1))
+        outcomes = [r1.result(), r2.result()]
+
+    assert outcomes.count("SUCCESS") == 1
+    assert outcomes.count("WEEKLY_LIMIT_WITH_LEAVE_REACHED") == 1
+    assert Reservation.objects.filter(employee=adem, week_start_date=w1, status=Reservation.Status.CONFIRMED).count() == 1

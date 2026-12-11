@@ -13,6 +13,10 @@ from apps.telework.models import (
 )
 
 from .exceptions import AbsenceConflictError, BusinessRuleError
+from .leave_service import (
+    find_leave_conflicts,
+    get_employee_week_leave_profile,
+)
 from .rotation_service import (
     ensure_weekly_rotation,
     get_effective_rotation_status,
@@ -89,6 +93,8 @@ def create_reservation(
     actor: Employee,
     notes: str = "",
     now: datetime | None = None,
+    admin_override: bool = False,
+    override_reason: str = "",
 ) -> Reservation:
     """
     Crée une réservation de télétravail de façon atomique et sûre en concurrence.
@@ -107,6 +113,18 @@ def create_reservation(
                 "UNAUTHORIZED",
                 "Action non autorisée : vous ne pouvez réserver que pour votre propre compte.",
             )
+
+        if admin_override:
+            if not actor.is_admin_role:
+                raise BusinessRuleError(
+                    "UNAUTHORIZED",
+                    "Seul un administrateur peut appliquer une exception explicite.",
+                )
+            if not override_reason.strip():
+                raise BusinessRuleError(
+                    "OVERRIDE_REASON_REQUIRED",
+                    "Un motif obligatoire est requis pour toute exception administrative.",
+                )
 
         if not employee.is_active:
             raise BusinessRuleError(
@@ -149,18 +167,6 @@ def create_reservation(
                 target_date, config.max_employees_per_day
             )
 
-            # Validation absence
-            if Absence.objects.filter(
-                employee=locked_employee,
-                is_active=True,
-                start_date__lte=target_date,
-                end_date__gte=target_date,
-            ).exists():
-                raise BusinessRuleError(
-                    "EMPLOYEE_ABSENT",
-                    "Réservation refusée : une absence est déclarée pour cette date.",
-                )
-
             # Validation doublon
             if Reservation.objects.filter(
                 employee=locked_employee,
@@ -172,28 +178,72 @@ def create_reservation(
                     "Réservation refusée : vous avez déjà une réservation confirmée pour cette date.",
                 )
 
-            # Validation fenêtre de priorité
-            if not rotation.is_priority_released and locked_employee.pk != rotation.priority_employee_id:
-                prio_name = rotation.priority_employee.get_display_name()
-                raise BusinessRuleError(
-                    "PRIORITY_ACTIVE",
-                    f"Réservation impossible : {prio_name} bénéficie actuellement de la priorité de réservation.",
-                )
+            # Validation absence directe + règles de congés (0 / 1 / 2+ jours, jours adjacents interdits)
+            base_weekly_limit = rotation.max_days_per_week_snapshot or config.max_days_per_week
+            leave_profile = get_employee_week_leave_profile(
+                locked_employee,
+                week_start,
+                config_max_days=base_weekly_limit,
+            )
+            if not admin_override:
+                if (
+                    target_date in leave_profile["leave_days"]
+                    or Absence.objects.filter(
+                        employee=locked_employee,
+                        is_active=True,
+                        start_date__lte=target_date,
+                        end_date__gte=target_date,
+                    ).exists()
+                ):
+                    raise BusinessRuleError(
+                        "EMPLOYEE_ABSENT",
+                        "Réservation refusée : une absence ou un congé est déclaré pour cette date.",
+                    )
 
-            # Validation quota hebdomadaire
-            weekly_limit = rotation.max_days_per_week_snapshot or config.max_days_per_week
+                if leave_profile["allowed_weekly_quota"] == 0:
+                    raise BusinessRuleError(
+                        "LEAVE_ZERO_TELEWORK_WEEK",
+                        "Réservation refusée : vous avez déclaré au moins deux jours de congé cette semaine. Vous ne disposez donc d'aucun droit au télétravail cette semaine.",
+                    )
+
+                if target_date in leave_profile["adjacent_forbidden_days"]:
+                    day_name = FRENCH_WEEKDAYS[target_date.weekday()]
+                    raise BusinessRuleError(
+                        "LEAVE_ADJACENT_FORBIDDEN",
+                        f"Réservation refusée : le {day_name} est interdit au télétravail car il est directement adjacent à un congé.",
+                    )
+
+                # Validation fenêtre de priorité hebdomadaire
+                if not rotation.is_priority_released and locked_employee.pk != rotation.priority_employee_id:
+                    prio_name = rotation.priority_employee.get_display_name()
+                    raise BusinessRuleError(
+                        "PRIORITY_ACTIVE",
+                        f"Réservation impossible : {prio_name} bénéficie actuellement de la priorité de réservation.",
+                    )
+
+            # Validation quota hebdomadaire (réduit à 1 si 1 jour de congé, ou base_weekly_limit sinon)
+            weekly_limit = (
+                base_weekly_limit
+                if admin_override
+                else min(base_weekly_limit, leave_profile["allowed_weekly_quota"])
+            )
             confirmed_week_count = Reservation.objects.filter(
                 employee=locked_employee,
                 week_start_date=week_start,
                 status=Reservation.Status.CONFIRMED,
             ).count()
-            if confirmed_week_count >= weekly_limit:
+            if not admin_override and confirmed_week_count >= weekly_limit:
+                if leave_profile["leave_count"] == 1:
+                    raise BusinessRuleError(
+                        "WEEKLY_LIMIT_WITH_LEAVE_REACHED",
+                        "Réservation refusée : vous avez déjà un jour de congé cette semaine et êtes limité à un seul jour de télétravail.",
+                    )
                 raise BusinessRuleError(
                     "WEEKLY_LIMIT_REACHED",
                     f"Réservation refusée : vous avez déjà atteint votre limite de {number_word_fr(weekly_limit)} jours cette semaine.",
                 )
 
-            # Validation capacité journalière
+            # Validation capacité journalière (toujours absolue, même en cas d'exception administrative)
             daily_limit = daily_lock.max_capacity or config.max_employees_per_day
             confirmed_day_count = Reservation.objects.filter(
                 date=target_date,
@@ -266,6 +316,19 @@ def create_reservation(
                     link_url="/reservations/",
                 )
 
+            if admin_override:
+                record_audit(
+                    actor=actor,
+                    action=AuditLog.Action.ADMIN_EXCEPTION,
+                    target_type="Reservation",
+                    target_id=str(reservation.pk),
+                    target_employee=locked_employee,
+                    target_date=target_date,
+                    week_start_date=week_start,
+                    new_status=Reservation.Status.CONFIRMED,
+                    details=f"Exception administrative accordée pour le {format_date_fr(target_date)} : {override_reason.strip()}",
+                )
+
             record_audit(
                 actor=actor,
                 action=AuditLog.Action.RESERVATION_CREATED,
@@ -297,6 +360,165 @@ def create_reservation(
             reason=exc.message,
         )
         raise
+
+
+def modify_reservation(
+    *,
+    reservation_id: int,
+    new_date: date,
+    actor: Employee,
+    notes: str = "",
+    now: datetime | None = None,
+) -> Reservation:
+    """
+    Déplace atomiquement une réservation confirmée vers une nouvelle date
+    en appliquant toutes les règles (congés, priorité, quota, capacité, concurrence).
+    """
+    current_now = get_now(now)
+    today = current_now.date()
+
+    preview = Reservation.objects.select_related("employee").filter(pk=reservation_id).first()
+    if preview is None:
+        raise BusinessRuleError("NOT_FOUND", "Réservation introuvable.")
+
+    if actor.pk != preview.employee_id and not actor.is_admin_role:
+        raise BusinessRuleError(
+            "UNAUTHORIZED",
+            "Action non autorisée : vous ne pouvez pas modifier la réservation d'un autre collaborateur.",
+        )
+
+    if new_date < today:
+        raise BusinessRuleError("PAST_DATE", "Impossible de déplacer une réservation vers une date passée.")
+    if new_date.weekday() >= 5:
+        raise BusinessRuleError("WEEKEND", "Les réservations ne sont pas autorisées le week-end.")
+    holiday = PublicHoliday.objects.filter(date=new_date, is_blocking=True).first()
+    if holiday is not None:
+        raise BusinessRuleError(
+            "PUBLIC_HOLIDAY",
+            f"La journée du {format_date_fr(new_date)} est fériée ({holiday.name}).",
+        )
+
+    config = get_or_create_active_config()
+    old_date = preview.date
+    old_week_start = preview.week_start_date
+    new_week_start = get_week_start(new_date)
+
+    if old_date == new_date:
+        return preview
+
+    with transaction.atomic():
+        locked_employee = Employee.objects.select_for_update().get(pk=preview.employee_id)
+        weeks_to_lock = sorted({old_week_start, new_week_start})
+        rotations_by_week = {
+            ws: sync_rotation_status_locked(
+                ensure_weekly_rotation(ws, lock=True, now=current_now), now=current_now
+            )
+            for ws in weeks_to_lock
+        }
+        dates_to_lock = sorted({old_date, new_date})
+        locks_by_date = {
+            d: _get_or_create_locked_daily_capacity(d, config.max_employees_per_day)
+            for d in dates_to_lock
+        }
+
+        reservation = Reservation.objects.select_for_update().get(pk=reservation_id)
+        if reservation.status != Reservation.Status.CONFIRMED:
+            raise BusinessRuleError("INVALID_STATUS", "Seule une réservation confirmée peut être modifiée.")
+
+        if reservation.date < today and not actor.is_admin_role:
+            raise BusinessRuleError("PAST_MODIFICATION", "Impossible de modifier une réservation passée.")
+
+        if Reservation.objects.filter(
+            employee=locked_employee,
+            date=new_date,
+            status=Reservation.Status.CONFIRMED,
+        ).exclude(pk=reservation.pk).exists():
+            raise BusinessRuleError(
+                "DUPLICATE_RESERVATION",
+                "Vous avez déjà une réservation confirmée pour cette date.",
+            )
+
+        new_rotation = rotations_by_week[new_week_start]
+        base_weekly_limit = new_rotation.max_days_per_week_snapshot or config.max_days_per_week
+        leave_profile = get_employee_week_leave_profile(
+            locked_employee,
+            new_week_start,
+            config_max_days=base_weekly_limit,
+        )
+        if new_date in leave_profile["leave_days"]:
+            raise BusinessRuleError("EMPLOYEE_ABSENT", "Réservation refusée : vous êtes en congé à cette date.")
+        if leave_profile["allowed_weekly_quota"] == 0:
+            raise BusinessRuleError(
+                "LEAVE_ZERO_TELEWORK_WEEK",
+                "Réservation refusée : vous avez au moins deux jours de congé cette semaine.",
+            )
+        if new_date in leave_profile["adjacent_forbidden_days"]:
+            raise BusinessRuleError(
+                "LEAVE_ADJACENT_FORBIDDEN",
+                f"Réservation refusée : le {FRENCH_WEEKDAYS[new_date.weekday()]} est adjacent à un congé.",
+            )
+
+        if not new_rotation.is_priority_released and locked_employee.pk != new_rotation.priority_employee_id:
+            raise BusinessRuleError(
+                "PRIORITY_ACTIVE",
+                f"Réservation impossible : {new_rotation.priority_employee.get_display_name()} bénéficie actuellement de la priorité.",
+            )
+
+        weekly_limit = min(base_weekly_limit, leave_profile["allowed_weekly_quota"])
+        other_week_count = (
+            Reservation.objects.filter(
+                employee=locked_employee,
+                week_start_date=new_week_start,
+                status=Reservation.Status.CONFIRMED,
+            )
+            .exclude(pk=reservation.pk)
+            .count()
+        )
+        if other_week_count >= weekly_limit:
+            raise BusinessRuleError(
+                "WEEKLY_LIMIT_REACHED",
+                "Réservation refusée : votre quota hebdomadaire pour cette semaine est atteint.",
+            )
+
+        new_lock = locks_by_date[new_date]
+        daily_limit = new_lock.max_capacity or config.max_employees_per_day
+        confirmed_on_new = Reservation.objects.filter(
+            date=new_date, status=Reservation.Status.CONFIRMED
+        ).count()
+        if confirmed_on_new >= daily_limit:
+            raise BusinessRuleError(
+                "DAILY_CAPACITY_FULL",
+                f"Réservation refusée : {number_word_fr(daily_limit)} collaborateurs sont déjà en télétravail ce {FRENCH_WEEKDAYS[new_date.weekday()]}.",
+            )
+
+        reservation.date = new_date
+        reservation.week_start_date = new_week_start
+        reservation.weekly_rotation = new_rotation
+        if notes.strip():
+            reservation.notes = notes.strip()
+        reservation.save(update_fields=["date", "week_start_date", "weekly_rotation", "notes", "updated_at"])
+
+        for d, lock_obj in locks_by_date.items():
+            lock_obj.confirmed_count = Reservation.objects.filter(
+                date=d, status=Reservation.Status.CONFIRMED
+            ).count()
+            lock_obj.save(update_fields=["confirmed_count", "updated_at"])
+
+        record_audit(
+            actor=actor,
+            action=AuditLog.Action.RESERVATION_UPDATED,
+            target_type="Reservation",
+            target_id=str(reservation.pk),
+            target_employee=locked_employee,
+            target_date=new_date,
+            week_start_date=new_week_start,
+            previous_status=Reservation.Status.CONFIRMED,
+            new_status=Reservation.Status.CONFIRMED,
+            previous_data={"date": old_date.isoformat()},
+            new_data={"date": new_date.isoformat()},
+            details=f"Réservation déplacée du {format_date_fr(old_date)} au {format_date_fr(new_date)}.",
+        )
+        return reservation
 
 
 def cancel_reservation(
@@ -417,21 +639,37 @@ def declare_absence(
         )
 
     current_now = get_now(now)
-    existing_reservations = list(
-        Reservation.objects.filter(
-            employee=employee,
-            status=Reservation.Status.CONFIRMED,
-            date__gte=start_date,
-            date__lte=end_date,
-        ).order_by("date")
+    today = current_now.date()
+    conflicts = find_leave_conflicts(
+        employee,
+        start_date=start_date,
+        end_date=end_date,
+        today=today,
     )
+    existing_reservations = [c["reservation"] for c in conflicts]
+    # Conserve aussi la détection sur la plage exacte si l'administrateur vise des dates passées/directes
+    if not existing_reservations:
+        existing_reservations = list(
+            Reservation.objects.filter(
+                employee=employee,
+                status=Reservation.Status.CONFIRMED,
+                date__gte=start_date,
+                date__lte=end_date,
+            ).order_by("date")
+        )
 
     if existing_reservations and existing_reservation_action not in {"KEEP", "CANCEL"}:
         dates_str = ", ".join(format_date_fr(r.date) for r in existing_reservations)
         raise AbsenceConflictError(
             f"{employee.get_display_name()} possède déjà {len(existing_reservations)} réservation(s) "
-            f"confirmée(s) sur cette période ({dates_str}). Veuillez choisir si vous souhaitez les annuler ou les conserver.",
+            f"confirmée(s) incompatible(s) ({dates_str}). Veuillez choisir si vous souhaitez les annuler ou les conserver.",
             existing_reservations=existing_reservations,
+        )
+
+    if existing_reservations and existing_reservation_action == "KEEP" and not reason.strip():
+        raise BusinessRuleError(
+            "OVERRIDE_REASON_REQUIRED",
+            "Un motif obligatoire est requis pour conserver exceptionnellement des réservations incompatibles avec un congé.",
         )
 
     config = get_or_create_active_config()
@@ -521,6 +759,18 @@ def declare_absence(
             },
             details=f"Absence déclarée du {format_date_fr(start_date)} au {format_date_fr(end_date)}. Motif : {reason or 'Non précisé'}.",
         )
+        if existing_reservations and existing_reservation_action == "KEEP":
+            record_audit(
+                actor=actor,
+                action=AuditLog.Action.ADMIN_EXCEPTION,
+                target_type="Absence",
+                target_id=str(absence.pk),
+                target_employee=locked_employee,
+                target_date=start_date,
+                week_start_date=week_span,
+                new_status="ACTIVE",
+                details=f"Exception administrative : réservations incompatibles conservées ({reason.strip()}).",
+            )
 
         create_notification(
             recipient=locked_employee,

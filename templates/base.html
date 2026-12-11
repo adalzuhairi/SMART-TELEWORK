@@ -37,6 +37,10 @@
                 <i class="bi bi-calendar-check"></i>
                 <span>Réservations</span>
             </a>
+            <a href="{% url 'telework:my_leaves' %}" class="st-nav-link {% if active_nav == 'my_leaves' %}active{% endif %}">
+                <i class="bi bi-calendar2-minus"></i>
+                <span>Mes congés</span>
+            </a>
             <a href="{% url 'telework:rotation' %}" class="st-nav-link {% if active_nav == 'rotation' %}active{% endif %}">
                 <i class="bi bi-arrow-repeat"></i>
                 <span>Rotation</span>
@@ -83,6 +87,9 @@
             </a>
             <a href="{% url 'telework:reservations' %}" class="st-nav-link {% if active_nav == 'reservations' %}active{% endif %}">
                 <i class="bi bi-calendar-check"></i><span>Réservations</span>
+            </a>
+            <a href="{% url 'telework:my_leaves' %}" class="st-nav-link {% if active_nav == 'my_leaves' %}active{% endif %}">
+                <i class="bi bi-calendar2-minus"></i><span>Mes congés</span>
             </a>
             <a href="{% url 'telework:rotation' %}" class="st-nav-link {% if active_nav == 'rotation' %}active{% endif %}">
                 <i class="bi bi-arrow-repeat"></i><span>Rotation</span>

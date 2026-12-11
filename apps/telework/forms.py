@@ -75,7 +75,7 @@ class AbsenceDeclareForm(BootstrapFormMixin, forms.Form):
         choices=[
             ("", "-- Demander confirmation si conflit --"),
             ("CANCEL", "Annuler les réservations confirmées sur cette période"),
-            ("KEEP", "Conserver les réservations confirmées existantes"),
+            ("KEEP", "Conserver les réservations confirmées existantes (motif requis)"),
         ],
     )
 
@@ -102,6 +102,29 @@ class RotationOverrideForm(BootstrapFormMixin, forms.Form):
         max_length=255,
         required=True,
         widget=forms.TextInput(attrs={"placeholder": "Ex. Échange exceptionnel validé par la direction"}),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._apply_bootstrap_classes()
+
+
+class SelfLeaveForm(BootstrapFormMixin, forms.Form):
+    """Formulaire autonome de déclaration / modification de congé par un collaborateur."""
+
+    start_date = forms.DateField(
+        label="Date de début",
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
+    )
+    end_date = forms.DateField(
+        label="Date de fin",
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
+    )
+    reason = forms.CharField(
+        label="Motif personnel (facultatif, confidentiel)",
+        max_length=255,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "Congé, rendez-vous personnel..."}),
     )
 
     def __init__(self, *args, **kwargs):

@@ -74,6 +74,7 @@ def test_all_pages_render_cleanly_for_roles(client, team_setup):
         "telework:dashboard",
         "telework:planning",
         "telework:reservations",
+        "telework:my_leaves",
         "telework:rotation",
         "audit:history",
         "audit:notifications",
