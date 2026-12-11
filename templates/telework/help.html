@@ -1,0 +1,401 @@
+{% extends "base.html" %}
+{% block title %}Aide &amp; FAQ — Smart Telework{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Aide &amp; Foire Aux Questions (FAQ)</h1>
+        <p class="text-muted mb-0">
+            Tout comprendre sur le fonctionnement de Smart Telework, les règles de réservation, la rotation, l'arbitrage et les congés.
+        </p>
+    </div>
+    <a href="{% url 'telework:reservations' %}" class="btn btn-primary btn-sm fw-semibold">
+        <i class="bi bi-calendar-check me-1"></i>Accéder aux réservations
+    </a>
+</div>
+
+<!-- Rappel rapide des paramètres actifs -->
+<div class="row g-3 mb-4">
+    <div class="col-md-3 col-sm-6">
+        <div class="st-card p-3 h-100">
+            <div class="text-muted small mb-1"><i class="bi bi-calendar-week me-1 text-primary"></i>Quota hebdomadaire</div>
+            <div class="h5 fw-bold mb-0 st-tabular">{{ config.max_days_per_week }} jour(s) / semaine</div>
+            <div class="small text-muted">Du lundi au vendredi uniquement</div>
+        </div>
+    </div>
+    <div class="col-md-3 col-sm-6">
+        <div class="st-card p-3 h-100">
+            <div class="text-muted small mb-1"><i class="bi bi-people me-1 text-success"></i>Capacité journalière</div>
+            <div class="h5 fw-bold mb-0 st-tabular">{{ config.max_employees_per_day }} collaborateurs / jour</div>
+            <div class="small text-muted">Dernière place soumise à arbitrage</div>
+        </div>
+    </div>
+    <div class="col-md-3 col-sm-6">
+        <div class="st-card p-3 h-100">
+            <div class="text-muted small mb-1"><i class="bi bi-hourglass-split me-1 text-warning"></i>Fenêtre de priorité</div>
+            <div class="h5 fw-bold mb-0 st-tabular">Lun. 00:00 → {{ config.get_priority_deadline_weekday_display }} {{ config.priority_deadline_time|time:"H:i" }}</div>
+            <div class="small text-muted">Fuseau : Europe/Brussels</div>
+        </div>
+    </div>
+    <div class="col-md-3 col-sm-6">
+        <div class="st-card p-3 h-100">
+            <div class="text-muted small mb-1"><i class="bi bi-scale me-1 text-info"></i>Clôture d'arbitrage</div>
+            <div class="h5 fw-bold mb-0 st-tabular">J-{{ config.arbitration_days_before }} à {{ config.arbitration_cutoff_time|time:"H:i" }}</div>
+            <div class="small text-muted">Décision automatique par équité</div>
+        </div>
+    </div>
+</div>
+
+<!-- Barre de recherche & filtres par thème -->
+<div class="st-card mb-4">
+    <div class="st-card-body">
+        <div class="row g-3 align-items-center">
+            <div class="col-lg-5">
+                <div class="input-group">
+                    <span class="input-group-text bg-white border-end-0 text-muted">
+                        <i class="bi bi-search"></i>
+                    </span>
+                    <input type="search"
+                           id="stFaqSearch"
+                           class="form-control border-start-0"
+                           placeholder="Rechercher une question (ex : arbitrage, congé, priorité, annuler…)"
+                           aria-label="Rechercher dans la FAQ">
+                </div>
+            </div>
+            <div class="col-lg-7">
+                <div class="d-flex flex-wrap gap-2" id="stFaqCategoryFilters" role="group" aria-label="Filtrer par thème">
+                    <button type="button" class="btn btn-sm btn-primary st-faq-filter" data-category="all">Tout</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary st-faq-filter" data-category="bases">Règles de base</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary st-faq-filter" data-category="rotation">Rotation &amp; Priorité</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary st-faq-filter" data-category="arbitrage">Arbitrage &amp; Équité</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary st-faq-filter" data-category="conges">Congés</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary st-faq-filter" data-category="compte">Compte &amp; Historique</button>
+                    {% if user.is_admin_role %}
+                    <button type="button" class="btn btn-sm btn-outline-secondary st-faq-filter" data-category="admin">Administration</button>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Liste des questions / réponses -->
+<div class="accordion d-flex flex-column gap-2" id="stFaqAccordion">
+
+    <!-- 1. Règles de base -->
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="bases">
+        <h2 class="accordion-header">
+            <button class="accordion-button fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq1">
+                <span class="badge bg-primary-subtle text-primary me-2">Bases</span>
+                Combien de jours de télétravail puis-je réserver par semaine et quels jours sont autorisés ?
+            </button>
+        </h2>
+        <div id="faq1" class="accordion-collapse collapse show" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Chaque collaborateur peut réserver jusqu'à <strong>{{ config.max_days_per_week }} jour(s) par semaine</strong> calendaire (du lundi au vendredi).
+                Les week-ends, les dates passées, les jours fériés configurés et vos jours de congé ne sont jamais réservables.
+                La capacité est plafonnée à <strong>{{ config.max_employees_per_day }} collaborateur(s) maximum par jour</strong>, sans dépassement possible.
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="bases">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq2">
+                <span class="badge bg-primary-subtle text-primary me-2">Bases</span>
+                À quoi sert chaque page du menu latéral ?
+            </button>
+        </h2>
+        <div id="faq2" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                <ul class="mb-0">
+                    <li><strong>Tableau de bord</strong> : vue synthétique de la semaine en cours (personne prioritaire, taux d'occupation, statistiques et résumé personnel).</li>
+                    <li><strong>Planning</strong> : tableau de présence de toute l'équipe du lundi au vendredi (télétravail, en attente d'arbitrage, bureau, congé, jour férié) et calendrier mensuel interactif.</li>
+                    <li><strong>Réservations</strong> : écran pour réserver, déplacer ou annuler vos jours de télétravail et suivre vos demandes en attente.</li>
+                    <li><strong>Mes congés</strong> : espace autonome pour déclarer, modifier ou annuler vos congés et visualiser leur impact sur votre droit au télétravail.</li>
+                    <li><strong>Rotation</strong> : ordre officiel de rotation, tour prioritaire actuel, semaines à venir et tours passés ou sautés.</li>
+                    <li><strong>Historique</strong> : journal complet et traçable des actions effectuées sur vos réservations et demandes.</li>
+                    <li><strong>Mon profil</strong> : gestion de vos informations personnelles et changement de mot de passe.</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- 2. Rotation & Priorité -->
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="rotation">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq3">
+                <span class="badge bg-info-subtle text-info-emphasis me-2">Rotation</span>
+                Comment fonctionne la rotation hebdomadaire et la fenêtre de priorité ?
+            </button>
+        </h2>
+        <div id="faq3" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Chaque semaine, un seul collaborateur est prioritaire selon l'ordre configuré
+                {% if rotation_order_names %}(<strong>{{ rotation_order_names }}</strong>){% endif %}.
+                La fenêtre de priorité s'ouvre le <strong>lundi à 00:00</strong> et se termine par défaut le <strong>{{ config.get_priority_deadline_weekday_display }} à {{ config.priority_deadline_time|time:"H:i" }}</strong> (heure de Bruxelles).
+                Pendant cette fenêtre active, seul le collaborateur prioritaire peut créer de nouvelles réservations sur la semaine concernée ; ses collègues peuvent consulter le planning et réservent dès que la priorité est libérée.
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="rotation">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq4">
+                <span class="badge bg-info-subtle text-info-emphasis me-2">Rotation</span>
+                Quand la priorité hebdomadaire est-elle libérée ? Et si la personne prioritaire est absente ?
+            </button>
+        </h2>
+        <div id="faq4" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                La priorité est libérée automatiquement dès que l'une de ces conditions est remplie :
+                <ol class="mb-2">
+                    <li>Le collaborateur prioritaire a réservé ses <strong>{{ config.max_days_per_week }} jour(s)</strong> pour la semaine.</li>
+                    <li>Il clique manuellement sur <strong>« Libérer ma priorité »</strong> (par exemple s'il ne souhaite poser qu'un seul jour).</li>
+                    <li>L'échéance de priorité (<strong>{{ config.get_priority_deadline_weekday_display }} {{ config.priority_deadline_time|time:"H:i" }}</strong>) est atteinte.</li>
+                    <li>L'administrateur déclare son absence sur la semaine : son tour est alors marqué <em>Sauté</em>, sans report automatique, et l'équipe peut immédiatement réserver. La semaine suivante passe normalement au collaborateur suivant du cycle.</li>
+                </ol>
+            </div>
+        </div>
+    </div>
+
+    <!-- 3. Arbitrage & Équité -->
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="arbitrage">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq5">
+                <span class="badge bg-warning-subtle text-warning-emphasis me-2">Arbitrage</span>
+                Que se passe-t-il quand il reste 2 places ou quand je demande la dernière place ?
+            </button>
+        </h2>
+        <div id="faq5" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                <ul class="mb-0">
+                    <li><strong>Places libres (≤ 2 occupées sur {{ config.max_employees_per_day }})</strong> : votre réservation est <strong>confirmée immédiatement</strong>, même si vous avez obtenu ce jour la semaine précédente.</li>
+                    <li><strong>Dernière place disponible avant J-{{ config.arbitration_days_before }} {{ config.arbitration_cutoff_time|time:"H:i" }}</strong> : votre demande passe en statut <strong>En attente d'arbitrage (PENDING)</strong>. Cela évite qu'une personne obtienne la dernière place uniquement parce qu'elle a cliqué quelques minutes plus tôt qu'un collègue plus prioritaire.</li>
+                    <li><strong>À l'échéance (J-{{ config.arbitration_days_before }} à {{ config.arbitration_cutoff_time|time:"H:i" }})</strong> : si vous êtes le seul candidat éligible, vous obtenez la place automatiquement. S'il y a plusieurs candidats, le moteur d'équité attribue la dernière place au mieux classé et annule les autres demandes avec notification.</li>
+                    <li><strong>Après l'échéance</strong> : si une place est encore disponible, toute nouvelle réservation est confirmée immédiatement.</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="arbitrage">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq6">
+                <span class="badge bg-warning-subtle text-warning-emphasis me-2">Arbitrage</span>
+                Comment le moteur d'équité classe-t-il les candidats sur la dernière place ?
+            </button>
+        </h2>
+        <div id="faq6" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Le classement est transparent, déterministe et exclut totalement les réservations annulées :
+                <ol class="mb-2">
+                    <li><strong>Pénalité semaine précédente</strong> : un collaborateur ayant déjà obtenu ce même jour la semaine dernière passe derrière ceux qui ne l'ont pas eu.</li>
+                    <li><strong>Fréquence du jour demandé</strong> : avantage à ceux qui ont obtenu le moins souvent ce jour précis (ex. jeudi) sur les 4 dernières semaines.</li>
+                    <li><strong>Volume global sur 4 semaines</strong> : avantage à ceux qui totalisent le moins de jours de télétravail confirmés sur les 4 dernières semaines.</li>
+                    <li><strong>Départage par rotation</strong> : en cas d'égalité parfaite, la position dans la rotation hebdomadaire sert de critère de départage.</li>
+                </ol>
+                <p class="mb-0 text-muted">
+                    <em>Important : une priorité réduite ne constitue jamais une interdiction s'il reste des places disponibles sans autre candidat prioritaire, et aucune réservation déjà confirmée n'est jamais supprimée automatiquement.</em>
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="arbitrage">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq7">
+                <span class="badge bg-warning-subtle text-warning-emphasis me-2">Arbitrage</span>
+                Puis-je annuler une demande en attente ou modifier ma réservation ? Que se passe-t-il si mon éligibilité change ?
+            </button>
+        </h2>
+        <div id="faq7" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Oui. Dans <strong>Réservations</strong>, vous pouvez à tout moment retirer une demande <strong>En attente</strong> (« Retirer »), déplacer une réservation vers une autre date (« Déplacer ») ou annuler une réservation confirmée (« Annuler »).
+                Au moment de l'arbitrage, l'application revérifie automatiquement votre éligibilité : si entretemps vous avez posé un congé incompatible ou atteint votre quota hebdomadaire sur d'autres jours, votre demande en attente est écartée et la place est attribuée au candidat éligible suivant.
+            </div>
+        </div>
+    </div>
+
+    <!-- 4. Congés -->
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="conges">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq8">
+                <span class="badge bg-success-subtle text-success me-2">Congés</span>
+                Comment fonctionnent les règles de télétravail quand je pose un ou plusieurs jours de congé ?
+            </button>
+        </h2>
+        <div id="faq8" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Dans <strong>Mes congés</strong>, vos déclarations sont validées automatiquement (sans attente de validation manuelle) et les règles suivantes s'appliquent immédiatement :
+                <ul class="mb-0">
+                    <li><strong>0 jour de congé dans la semaine</strong> : droit normal jusqu'à {{ config.max_days_per_week }} jour(s) de télétravail.</li>
+                    <li><strong>1 seul jour de congé dans la semaine</strong> : vous êtes limité à <strong>1 seul jour de télétravail maximum</strong> cette semaine-là, et le télétravail est <strong>interdit le jour ouvrable immédiatement avant et le jour ouvrable immédiatement après</strong> le congé (exemple : congé le jeudi → mercredi et vendredi interdits, télétravail possible lundi ou mardi uniquement).</li>
+                    <li><strong>2 jours de congé ou davantage dans la semaine</strong> (continus ou séparés) : <strong>aucun télétravail n'est autorisé</strong> cette semaine-là.</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="conges">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq9">
+                <span class="badge bg-success-subtle text-success me-2">Congés</span>
+                Que se passe-t-il si j'ai déjà des réservations confirmées quand je déclare un congé ?
+            </button>
+        </h2>
+        <div id="faq9" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Smart Telework <strong>ne supprime jamais automatiquement vos réservations confirmées</strong>.
+                Si votre demande de congé rend l'une de vos réservations incompatible (jour posé en congé, jour adjacent interdit, ou dépassement du nouveau quota), l'enregistrement du congé est bloqué avec un message détaillant exactement les dates en conflit.
+                Vous devez d'abord annuler ou déplacer manuellement les réservations concernées dans <strong>Réservations</strong>, puis confirmer votre congé.
+            </div>
+        </div>
+    </div>
+
+    <!-- 5. Compte & Historique -->
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="compte">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq10">
+                <span class="badge bg-secondary-subtle text-secondary me-2">Compte</span>
+                Mes collègues voient-ils les motifs de mes congés ou de mes annulations ?
+            </button>
+        </h2>
+        <div id="faq10" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                <strong>Non.</strong> Sur le planning et dans les exports accessibles aux collaborateurs, vos collègues voient uniquement votre indisponibilité (« Absent(e) ») pour organiser l'équipe, jamais le motif personnel de votre congé ni vos justifications d'annulation.
+                Dans votre historique personnel et vos congés, vous seul(e) (et les administrateurs habilités) pouvez consulter ces détails.
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="compte">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq11">
+                <span class="badge bg-secondary-subtle text-secondary me-2">Compte</span>
+                Comment modifier mon mot de passe ou récupérer l'accès à mon compte ?
+            </button>
+        </h2>
+        <div id="faq11" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Rendez-vous dans <strong>Mon profil</strong> pour mettre à jour votre nom affiché, votre couleur ou changer votre mot de passe à tout moment.
+                En cas d'oubli de mot de passe depuis l'écran de connexion, utilisez le lien de réinitialisation ou demandez à votre administrateur un nouveau lien sécurisé d'invitation.
+            </div>
+        </div>
+    </div>
+
+    <!-- 6. Administration (visible uniquement aux admins) -->
+    {% if user.is_admin_role %}
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="admin">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq12">
+                <span class="badge bg-dark me-2">Admin</span>
+                Comment modifier l'ordre de rotation, les limites ou l'heure d'arbitrage sans altérer le passé ?
+            </button>
+        </h2>
+        <div id="faq12" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Dans <strong>Administration → Paramètres de rotation et limites</strong>, toute modification (ordre de passage, quota hebdomadaire, capacité journalière, fenêtre de priorité, échéance d'arbitrage `J-N` et heure) s'applique <strong>uniquement aux semaines futures non encore engagées</strong>. Les rotations passées et réservations existantes restent intégralement préservées.
+                Si un collaborateur change de rôle vers <em>Administrateur</em>, il est automatiquement retiré de l'ordre de rotation futur ; vous pouvez aussi utiliser le bouton de retrait dédié (<i class="bi bi-x-lg"></i>).
+            </div>
+        </div>
+    </div>
+
+    <div class="accordion-item st-card border-0 st-faq-item" data-category="admin">
+        <h2 class="accordion-header">
+            <button class="accordion-button collapsed fw-semibold" type="button" data-bs-toggle="collapse" data-bs-target="#faq13">
+                <span class="badge bg-dark me-2">Admin</span>
+                Où consulter le classement d'équité, gérer les absences ou exporter les rapports ?
+            </button>
+        </h2>
+        <div id="faq13" class="accordion-collapse collapse" data-bs-parent="#stFaqAccordion">
+            <div class="accordion-body text-secondary small lh-lg">
+                Dans <strong>Administration</strong> :
+                <ul class="mb-0">
+                    <li>La section <strong>Équité et historique des télétravails</strong> détaille pour chaque collaborateur ses jours de la semaine passée, le total sur 4 semaines, le classement et l'explication exacte des critères.</li>
+                    <li>Les formulaires dédiés permettent de créer/désactiver des comptes, générer un lien unique de définition de mot de passe, déclarer des jours fériés ou absences (sans suppression silencieuse des réservations existantes), ou enregistrer une exception justifiée (avec motif obligatoire journalisé dans l'audit).</li>
+                    <li>Les boutons d'export génèrent les plannings hebdomadaires/mensuels en <strong>PDF</strong> et l'historique complet en <strong>Excel (.xlsx)</strong>.</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+</div>
+
+<div id="stFaqEmptyState" class="st-card p-4 text-center text-muted mt-3 d-none">
+    <i class="bi bi-search fs-4 d-block mb-2"></i>
+    <p class="mb-2">Aucune question ne correspond à votre recherche.</p>
+    <button type="button" class="btn btn-sm btn-outline-primary" id="stFaqResetBtn">Réinitialiser les filtres</button>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const searchInput = document.getElementById("stFaqSearch");
+    const filterButtons = Array.from(document.querySelectorAll(".st-faq-filter"));
+    const items = Array.from(document.querySelectorAll(".st-faq-item"));
+    const emptyState = document.getElementById("stFaqEmptyState");
+    const resetBtn = document.getElementById("stFaqResetBtn");
+    let currentCategory = "all";
+
+    function normalizeText(value) {
+        return (value || "")
+            .toLowerCase()
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "");
+    }
+
+    function applyFilter() {
+        const query = normalizeText(searchInput ? searchInput.value.trim() : "");
+        let visibleCount = 0;
+
+        items.forEach((item) => {
+            const cat = item.dataset.category || "";
+            const catMatch = currentCategory === "all" || cat === currentCategory;
+            const textMatch = !query || normalizeText(item.textContent).includes(query);
+            const show = catMatch && textMatch;
+            item.classList.toggle("d-none", !show);
+            if (show) {
+                visibleCount += 1;
+                if (query) {
+                    const collapseEl = item.querySelector(".accordion-collapse");
+                    if (collapseEl && !collapseEl.classList.contains("show")) {
+                        collapseEl.classList.add("show");
+                    }
+                }
+            }
+        });
+
+        if (emptyState) {
+            emptyState.classList.toggle("d-none", visibleCount > 0);
+        }
+    }
+
+    filterButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+            currentCategory = btn.dataset.category || "all";
+            filterButtons.forEach((b) => {
+                const active = b === btn;
+                b.classList.toggle("btn-primary", active);
+                b.classList.toggle("btn-outline-secondary", !active);
+            });
+            applyFilter();
+        });
+    });
+
+    if (searchInput) {
+        searchInput.addEventListener("input", applyFilter);
+    }
+
+    if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+            if (searchInput) searchInput.value = "";
+            const allBtn = filterButtons.find((b) => b.dataset.category === "all");
+            if (allBtn) allBtn.click();
+            else applyFilter();
+        });
+    }
+});
+</script>
+{% endblock %}

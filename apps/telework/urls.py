@@ -16,6 +16,7 @@ urlpatterns = [
     path("mes-conges/<int:pk>/annuler/", views.my_leave_cancel_action, name="my_leave_cancel"),
     path("rotation/", views.rotation_view, name="rotation"),
     path("rotation/<str:week_start>/liberer/", views.release_priority_action, name="release_priority"),
+    path("aide/", views.help_view, name="help"),
 
     # Administration
     path("administration/", views.admin_dashboard_view, name="admin_dashboard"),

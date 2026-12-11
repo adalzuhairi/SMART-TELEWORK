@@ -668,6 +668,19 @@ def rotation_view(request):
     return render(request, "telework/rotation.html", context)
 
 
+@login_required
+def help_view(request):
+    """Centre d'aide et Foire Aux Questions (FAQ) reflétant la configuration active."""
+    config = get_or_create_active_config()
+    order = get_rotation_order(config)
+    context = {
+        "active_nav": "help",
+        "config": config,
+        "rotation_order_names": " → ".join(emp.get_display_name() for emp in order),
+    }
+    return render(request, "telework/help.html", context)
+
+
 @admin_required
 def admin_dashboard_view(request):
     """Espace complet d'administration Smart Telework."""

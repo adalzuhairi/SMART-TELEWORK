@@ -76,12 +76,18 @@ def test_all_pages_render_cleanly_for_roles(client, team_setup):
         "telework:reservations",
         "telework:my_leaves",
         "telework:rotation",
+        "telework:help",
         "audit:history",
         "audit:notifications",
         "accounts:profile",
         "accounts:password_change",
     ]:
         assert client.get(reverse(url_name)).status_code == 200
+
+    help_emp = client.get(reverse("telework:help"))
+    help_emp_html = help_emp.content.decode("utf-8")
+    assert "Aide &amp; Foire Aux Questions" in help_emp_html
+    assert "data-category=\"admin\"" not in help_emp_html
 
     # Pages administrateur interdites aux collaborateurs
     assert client.get(reverse("telework:admin_dashboard")).status_code == 403
@@ -91,6 +97,9 @@ def test_all_pages_render_cleanly_for_roles(client, team_setup):
     client.force_login(team_setup["admin"])
     assert client.get(reverse("telework:admin_dashboard")).status_code == 200
     assert client.get(reverse("telework:admin_employee_edit", args=[team_setup["adem"].pk])).status_code == 200
+    help_admin = client.get(reverse("telework:help"))
+    assert help_admin.status_code == 200
+    assert 'data-category="admin"' in help_admin.content.decode("utf-8")
 
 
 @pytest.mark.django_db
