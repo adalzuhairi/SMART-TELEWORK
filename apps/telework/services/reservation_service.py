@@ -28,6 +28,7 @@ from .time_utils import (
     BRUSSELS_TZ,
     FRENCH_WEEKDAYS,
     compute_arbitration_cutoff,
+    compute_booking_window,
     format_date_fr,
     get_now,
     get_week_days,
@@ -209,7 +210,10 @@ def settle_pending_reservations_for_date(
                 )
             else:
                 leave_profile = get_employee_week_leave_profile(
-                    emp, week_start, config_max_days=base_weekly_limit
+                    emp,
+                    week_start,
+                    config_max_days=base_weekly_limit,
+                    holiday_quota_policy=config.holiday_quota_policy,
                 )
                 weekly_limit = min(base_weekly_limit, leave_profile["allowed_weekly_quota"])
                 confirmed_week_count = Reservation.objects.filter(
@@ -225,7 +229,10 @@ def settle_pending_reservations_for_date(
                 ).exists():
                     ineligible_reason = "Congé ou absence déclaré(e) sur cette journée."
                 elif leave_profile["allowed_weekly_quota"] == 0:
-                    ineligible_reason = "Aucun droit au télétravail (2 jours de congé ou plus cette semaine)."
+                    if leave_profile["leave_count"] >= 2:
+                        ineligible_reason = "Aucun droit au télétravail (2 jours de congé ou plus cette semaine)."
+                    else:
+                        ineligible_reason = "Aucun droit au télétravail cette semaine (jours fériés)."
                 elif target_date in leave_profile["adjacent_forbidden_days"]:
                     ineligible_reason = "Journée devenue interdite car adjacente à un congé."
                 elif confirmed_week_count >= weekly_limit:
@@ -405,6 +412,21 @@ def create_reservation(
         week_start = get_week_start(target_date)
         config = get_or_create_active_config()
 
+        opens_at, closes_at = compute_booking_window(
+            week_start, config.booking_open_days_before
+        )
+        if not admin_override:
+            if current_now >= closes_at:
+                raise BusinessRuleError(
+                    "WEEK_ALREADY_STARTED",
+                    f"Réservation refusée : la semaine du {format_date_fr(week_start)} a déjà commencé. Les nouvelles réservations ne sont plus possibles sans exception administrative.",
+                )
+            if current_now < opens_at:
+                raise BusinessRuleError(
+                    "BOOKING_WINDOW_NOT_OPEN",
+                    f"Réservation refusée : les réservations pour la semaine du {format_date_fr(week_start)} n'ouvrent que le {opens_at:%d/%m/%Y à %H:%M}.",
+                )
+
         # Si l'échéance d'arbitrage est déjà atteinte, arbitre d'abord les demandes PENDING en attente
         settle_pending_reservations_for_date(target_date, now=current_now)
 
@@ -441,12 +463,13 @@ def create_reservation(
                     "Vous avez déjà une demande en attente d'arbitrage pour cette date.",
                 )
 
-            # Validation absence directe + règles de congés (0 / 1 / 2+ jours, jours adjacents interdits)
+            # Validation absence directe + règles de congés et jours fériés
             base_weekly_limit = rotation.max_days_per_week_snapshot or config.max_days_per_week
             leave_profile = get_employee_week_leave_profile(
                 locked_employee,
                 week_start,
                 config_max_days=base_weekly_limit,
+                holiday_quota_policy=config.holiday_quota_policy,
             )
             if not admin_override:
                 if (
@@ -464,9 +487,14 @@ def create_reservation(
                     )
 
                 if leave_profile["allowed_weekly_quota"] == 0:
+                    if leave_profile["leave_count"] >= 2:
+                        raise BusinessRuleError(
+                            "LEAVE_ZERO_TELEWORK_WEEK",
+                            "Réservation refusée : vous avez déclaré au moins deux jours de congé cette semaine. Vous ne disposez donc d'aucun droit au télétravail cette semaine.",
+                        )
                     raise BusinessRuleError(
-                        "LEAVE_ZERO_TELEWORK_WEEK",
-                        "Réservation refusée : vous avez déclaré au moins deux jours de congé cette semaine. Vous ne disposez donc d'aucun droit au télétravail cette semaine.",
+                        "HOLIDAY_ZERO_TELEWORK_WEEK",
+                        "Réservation refusée : le nombre de jours fériés cette semaine ne permet aucun jour de télétravail.",
                     )
 
                 if target_date in leave_profile["adjacent_forbidden_days"]:
@@ -484,7 +512,7 @@ def create_reservation(
                         f"Réservation impossible : {prio_name} bénéficie actuellement de la priorité de réservation.",
                     )
 
-            # Validation quota hebdomadaire (réduit à 1 si 1 jour de congé, ou base_weekly_limit sinon)
+            # Validation quota hebdomadaire (adapté selon jours fériés et congés)
             weekly_limit = (
                 base_weekly_limit
                 if admin_override
@@ -496,6 +524,15 @@ def create_reservation(
                 status=Reservation.Status.CONFIRMED,
             ).count()
             if not admin_override and confirmed_week_count >= weekly_limit:
+                if (
+                    leave_profile["holiday_count"] > 0
+                    and leave_profile["holiday_adjusted_quota"] <= leave_profile["leave_adjusted_quota"]
+                ):
+                    word = number_word_fr(weekly_limit)
+                    raise BusinessRuleError(
+                        "WEEKLY_LIMIT_WITH_HOLIDAY_REACHED",
+                        f"Réservation refusée : en raison des jours fériés cette semaine, vous êtes limité à {word} jour{'s' if weekly_limit > 1 else ''} de télétravail.",
+                    )
                 if leave_profile["leave_count"] == 1:
                     raise BusinessRuleError(
                         "WEEKLY_LIMIT_WITH_LEAVE_REACHED",
@@ -718,6 +755,20 @@ def modify_reservation(
     if old_date == new_date:
         return preview
 
+    opens_at, closes_at = compute_booking_window(
+        new_week_start, config.booking_open_days_before
+    )
+    if current_now >= closes_at:
+        raise BusinessRuleError(
+            "WEEK_ALREADY_STARTED",
+            f"Réservation refusée : la semaine du {format_date_fr(new_week_start)} a déjà commencé.",
+        )
+    if current_now < opens_at:
+        raise BusinessRuleError(
+            "BOOKING_WINDOW_NOT_OPEN",
+            f"Réservation refusée : les réservations pour la semaine du {format_date_fr(new_week_start)} n'ouvrent que le {opens_at:%d/%m/%Y à %H:%M}.",
+        )
+
     settle_pending_reservations_for_date(new_date, now=current_now)
 
     with transaction.atomic():
@@ -758,13 +809,19 @@ def modify_reservation(
             locked_employee,
             new_week_start,
             config_max_days=base_weekly_limit,
+            holiday_quota_policy=config.holiday_quota_policy,
         )
         if new_date in leave_profile["leave_days"]:
             raise BusinessRuleError("EMPLOYEE_ABSENT", "Réservation refusée : vous êtes en congé à cette date.")
         if leave_profile["allowed_weekly_quota"] == 0:
+            if leave_profile["leave_count"] >= 2:
+                raise BusinessRuleError(
+                    "LEAVE_ZERO_TELEWORK_WEEK",
+                    "Réservation refusée : vous avez au moins deux jours de congé cette semaine.",
+                )
             raise BusinessRuleError(
-                "LEAVE_ZERO_TELEWORK_WEEK",
-                "Réservation refusée : vous avez au moins deux jours de congé cette semaine.",
+                "HOLIDAY_ZERO_TELEWORK_WEEK",
+                "Réservation refusée : les jours fériés cette semaine ne permettent aucun télétravail.",
             )
         if new_date in leave_profile["adjacent_forbidden_days"]:
             raise BusinessRuleError(
@@ -1298,6 +1355,9 @@ def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:
     weekly_limit = rotation.max_days_per_week_snapshot or config.max_days_per_week
     next_week_monday = monday + timedelta(days=7)
     next_rotation = ensure_weekly_rotation(next_week_monday, lock=False, now=current_now)
+    booking_opens_at, booking_closes_at = compute_booking_window(
+        monday, config.booking_open_days_before
+    )
 
     return {
         "week_start": monday,
@@ -1308,6 +1368,11 @@ def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:
         "effective_status": effective_status,
         "effective_status_label": WeeklyRotation.Status(effective_status).label,
         "deadline_local": rotation.priority_deadline_at.astimezone(BRUSSELS_TZ),
+        "booking_opens_at_local": booking_opens_at,
+        "booking_closes_at_local": booking_closes_at,
+        "is_booking_window_open": booking_opens_at <= current_now < booking_closes_at,
+        "is_before_booking_open": current_now < booking_opens_at,
+        "is_week_already_started": current_now >= booking_closes_at,
         "next_rotation": next_rotation,
         "days": days_data,
         "reservations": reservations,

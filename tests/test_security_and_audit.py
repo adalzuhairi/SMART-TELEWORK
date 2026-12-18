@@ -5,7 +5,12 @@ from django.urls import reverse
 from openpyxl import load_workbook
 
 from apps.accounts.models import Employee
-from apps.telework.services import cancel_reservation, create_reservation, release_priority_manually
+from apps.telework.services import (
+    cancel_reservation,
+    create_reservation,
+    ensure_weekly_rotation,
+    release_priority_manually,
+)
 
 
 @pytest.mark.django_db
@@ -44,7 +49,8 @@ def test_excel_export_masks_other_employees_private_cancellation_data(client, te
     ahmed = team_setup["ahmed"]
     w1 = team_setup["week1_monday"]
 
-    release_priority_manually(week_start=w1, actor=adem)
+    if not ensure_weekly_rotation(w1).is_priority_released:
+        release_priority_manually(week_start=w1, actor=adem)
     res_adem = create_reservation(employee=adem, target_date=w1, actor=adem)
     cancel_reservation(
         reservation_id=res_adem.pk,

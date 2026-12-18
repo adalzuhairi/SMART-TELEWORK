@@ -247,6 +247,10 @@ def week_overview_api(request, week_start: str):
             "priority_status": overview["effective_status"],
             "priority_status_label": overview["effective_status_label"],
             "deadline": overview["deadline_local"].strftime("%d/%m/%Y %H:%M"),
+            "booking_opens_at": overview["booking_opens_at_local"].strftime("%d/%m/%Y %H:%M"),
+            "booking_closes_at": overview["booking_closes_at_local"].strftime("%d/%m/%Y %H:%M"),
+            "is_booking_window_open": overview["is_booking_window_open"],
+            "holiday_quota_policy": overview["config"].holiday_quota_policy,
             "days": [
                 {
                     "date": d["date"].isoformat(),

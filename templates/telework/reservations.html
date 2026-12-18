@@ -15,9 +15,22 @@
     <div class="btn-group">
         <a href="?week={{ prev_week|date:'Y-m-d' }}" class="btn btn-light border"><i class="bi bi-chevron-left"></i></a>
         <a href="?week={{ current_week|date:'Y-m-d' }}" class="btn btn-light border">Semaine actuelle</a>
+        <a href="?week={{ open_week|date:'Y-m-d' }}" class="btn btn-light border">Semaine ouverte</a>
         <a href="?week={{ next_week|date:'Y-m-d' }}" class="btn btn-light border"><i class="bi bi-chevron-right"></i></a>
     </div>
 </div>
+
+{% if overview.is_week_already_started %}
+<div class="alert alert-secondary border-0 shadow-sm mb-4">
+    <i class="bi bi-lock me-2"></i>
+    <strong>Semaine déjà commencée :</strong> les réservations pour la semaine du {{ overview.week_start|date:"d/m/Y" }} ont fermé le <strong class="st-tabular">{{ overview.booking_closes_at_local|date:"d/m/Y à H:i" }}</strong> (seule une exception administrative explicite reste possible).
+</div>
+{% elif overview.is_before_booking_open %}
+<div class="alert alert-warning border-0 shadow-sm mb-4">
+    <i class="bi bi-clock-history me-2"></i>
+    <strong>Réservations pas encore ouvertes :</strong> les réservations pour la semaine du {{ overview.week_start|date:"d/m/Y" }} ouvriront le <strong class="st-tabular">{{ overview.booking_opens_at_local|date:"d/m/Y à H:i" }}</strong> (une semaine à l'avance).
+</div>
+{% endif %}
 
 {% if leave_profile.warnings %}
 <div class="alert alert-info border-0 shadow-sm mb-4">
@@ -42,11 +55,11 @@
     </div>
     <span class="badge bg-warning-subtle text-warning-emphasis border">{{ overview.effective_status_label }}</span>
 </div>
-{% elif can_release_priority %}
+{% elif can_release_priority and not overview.is_before_booking_open and not overview.is_week_already_started %}
 <div class="alert alert-info d-flex flex-wrap align-items-center justify-content-between gap-2 shadow-sm border-0 mb-4">
     <div>
         <i class="bi bi-stars me-2"></i>
-        <strong>C'est votre tour prioritaire !</strong> Vous pouvez réserver jusqu'à {{ overview.weekly_limit }} jours en exclusivité ou libérer votre priorité pour vos collègues.
+        <strong>C'est votre tour prioritaire !</strong> Vous pouvez réserver jusqu'à {{ effective_weekly_limit }} jour(s) en exclusivité ou libérer votre priorité pour vos collègues.
     </div>
     <form method="post" action="{% url 'telework:release_priority' overview.week_start|date:'Y-m-d' %}" class="m-0">
         {% csrf_token %}
@@ -219,11 +232,13 @@
                                 {% endif %}
                             </td>
                             <td class="text-end text-nowrap">
+                                {% if res.status == 'CONFIRMED' %}
                                 <form method="post" action="{% url 'telework:reservation_modify' res.pk %}" class="d-inline-flex align-items-center gap-1 m-0 me-1">
                                     {% csrf_token %}
                                     <input type="date" name="new_date" class="form-control form-control-sm" style="width: 132px;" required>
                                     <button type="submit" class="btn btn-sm btn-light border" title="Déplacer vers cette date">Déplacer</button>
                                 </form>
+                                {% endif %}
                                 <form method="post" action="{% url 'telework:reservation_cancel' res.pk %}" class="m-0 d-inline">
                                     {% csrf_token %}
                                     <button type="button"

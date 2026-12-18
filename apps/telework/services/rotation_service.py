@@ -8,6 +8,7 @@ from apps.audit.services import notify_employees, record_audit
 from apps.telework.models import (
     Absence,
     DailyCapacityLock,
+    Reservation,
     RotationConfiguration,
     RotationOrderEntry,
     WeeklyRotation,
@@ -16,7 +17,7 @@ from apps.telework.models import (
 from .exceptions import BusinessRuleError
 from .time_utils import (
     BRUSSELS_TZ,
-    compute_priority_window,
+    compute_week_priority_window,
     format_date_fr,
     get_now,
     get_today,
@@ -82,6 +83,91 @@ def get_rotation_order(config: RotationConfiguration | None = None) -> list[Empl
     )
 
 
+def _priority_unavailable_reason(
+    employee: Employee,
+    week_start: date,
+    starts_at: datetime,
+    deadline_at: datetime,
+    config: RotationConfiguration,
+) -> tuple[str, str] | None:
+    """
+    Détermine si le collaborateur prioritaire ne peut pas exercer ou n'a plus besoin de sa priorité
+    (inactif, absent/en congé durant la fenêtre de priorité, aucun droit TT sur la semaine cible,
+    ou quota adapté déjà atteint) afin de ne jamais bloquer les autres collaborateurs.
+    """
+    if not employee.is_active or not employee.is_in_rotation:
+        return (
+            WeeklyRotation.Status.SKIPPED,
+            "Collaborateur désactivé ou retiré de la rotation",
+        )
+
+    if _employee_absent_full_week(employee, week_start):
+        return (
+            WeeklyRotation.Status.SKIPPED,
+            "Absence ou congé couvrant la semaine cible",
+        )
+
+    # Absence / congé actif pendant la fenêtre d'exercice de la priorité (ex. lundi d'ouverture 00:00–12:00)
+    win_start_date = starts_at.astimezone(BRUSSELS_TZ).date()
+    win_end_date = deadline_at.astimezone(BRUSSELS_TZ).date()
+    win_weekdays: list[date] = []
+    cur = win_start_date
+    while cur <= win_end_date:
+        if cur.weekday() < 5:
+            win_weekdays.append(cur)
+        cur += timedelta(days=1)
+
+    if win_weekdays:
+        win_absences = list(
+            Absence.objects.filter(
+                employee=employee,
+                is_active=True,
+                start_date__lte=win_weekdays[-1],
+                end_date__gte=win_weekdays[0],
+            ).values_list("start_date", "end_date")
+        )
+        if win_absences and all(
+            any(s_d <= wd <= e_d for s_d, e_d in win_absences)
+            for wd in win_weekdays
+        ):
+            return (
+                WeeklyRotation.Status.SKIPPED,
+                "Collaborateur prioritaire absent ou en congé pendant la fenêtre de priorité",
+            )
+
+    from .leave_service import get_employee_week_leave_profile
+
+    profile = get_employee_week_leave_profile(
+        employee,
+        week_start,
+        config_max_days=config.max_days_per_week,
+        holiday_quota_policy=config.holiday_quota_policy,
+    )
+    if profile["allowed_weekly_quota"] == 0 or not profile["allowed_days"]:
+        if profile["leave_count"] > 0:
+            return (
+                WeeklyRotation.Status.SKIPPED,
+                "Collaborateur prioritaire en congé sans droit au télétravail cette semaine",
+            )
+        return (
+            WeeklyRotation.Status.COMPLETED,
+            "Aucun droit au télétravail cette semaine (jours fériés)",
+        )
+
+    confirmed_count = Reservation.objects.filter(
+        employee=employee,
+        week_start_date=week_start,
+        status=Reservation.Status.CONFIRMED,
+    ).count()
+    if confirmed_count >= profile["allowed_weekly_quota"]:
+        return (
+            WeeklyRotation.Status.COMPLETED,
+            "Quota hebdomadaire du collaborateur prioritaire déjà atteint",
+        )
+
+    return None
+
+
 def _employee_absent_full_week(employee: Employee, week_start: date) -> bool:
     """Vérifie si le collaborateur a une absence active couvrant toute la semaine ouvrable."""
     week_end = week_start + timedelta(days=4)
@@ -134,18 +220,25 @@ def ensure_weekly_rotation(
 
     config = get_or_create_active_config()
     priority_employee = _compute_priority_employee_for_week(config, monday)
-    starts_at, deadline_at = compute_priority_window(
+    starts_at, deadline_at = compute_week_priority_window(
         monday,
+        config.booking_open_days_before,
         config.priority_deadline_weekday,
         config.priority_deadline_time,
     )
     current_now = get_now(now)
     iso_year, iso_week, _ = monday.isocalendar()
 
-    if _employee_absent_full_week(priority_employee, monday):
-        initial_status = WeeklyRotation.Status.SKIPPED
+    unavail = _priority_unavailable_reason(
+        priority_employee,
+        monday,
+        starts_at,
+        deadline_at,
+        config,
+    )
+    if unavail is not None:
+        initial_status, release_reason = unavail
         released_at = current_now
-        release_reason = "Absence déclarée pour cette semaine"
     elif current_now >= deadline_at:
         initial_status = WeeklyRotation.Status.EXPIRED
         released_at = deadline_at
@@ -201,6 +294,16 @@ def get_effective_rotation_status(
     if rotation.is_priority_released:
         return rotation.status
     current_now = get_now(now)
+    config = get_or_create_active_config()
+    unavail = _priority_unavailable_reason(
+        rotation.priority_employee,
+        rotation.week_start_date,
+        rotation.priority_starts_at,
+        rotation.priority_deadline_at,
+        config,
+    )
+    if unavail is not None:
+        return unavail[0]
     if current_now >= rotation.priority_deadline_at.astimezone(BRUSSELS_TZ):
         return WeeklyRotation.Status.EXPIRED
     if current_now >= rotation.priority_starts_at.astimezone(BRUSSELS_TZ):
@@ -215,7 +318,7 @@ def sync_rotation_status_locked(
 ) -> WeeklyRotation:
     """
     Met à jour de façon atomique (sur une ligne déjà verrouillée) le statut de priorité
-    lorsque la fenêtre démarre ou expire.
+    lorsque la fenêtre démarre ou expire, ou si le collaborateur prioritaire est indisponible.
     """
     if rotation.is_priority_released:
         return rotation
@@ -223,22 +326,37 @@ def sync_rotation_status_locked(
     current_now = get_now(now)
     deadline_local = rotation.priority_deadline_at.astimezone(BRUSSELS_TZ)
     starts_local = rotation.priority_starts_at.astimezone(BRUSSELS_TZ)
+    config = get_or_create_active_config()
 
-    if _employee_absent_full_week(rotation.priority_employee, rotation.week_start_date):
+    unavail = _priority_unavailable_reason(
+        rotation.priority_employee,
+        rotation.week_start_date,
+        starts_local,
+        deadline_local,
+        config,
+    )
+    if unavail is not None:
         prev_status = rotation.status
-        rotation.status = WeeklyRotation.Status.SKIPPED
+        new_status, release_reason = unavail
+        rotation.status = new_status
         rotation.released_at = current_now
-        rotation.release_reason = "Absence déclarée pour cette semaine"
+        rotation.release_reason = release_reason
         rotation.save(update_fields=["status", "released_at", "release_reason", "updated_at"])
+        audit_action = (
+            AuditLog.Action.PRIORITY_SKIPPED
+            if new_status == WeeklyRotation.Status.SKIPPED
+            else AuditLog.Action.PRIORITY_COMPLETED
+        )
         record_audit(
-            action=AuditLog.Action.PRIORITY_SKIPPED,
+            actor=None,
+            action=audit_action,
             target_type="WeeklyRotation",
             target_id=str(rotation.pk),
             target_employee=rotation.priority_employee,
             week_start_date=rotation.week_start_date,
             previous_status=prev_status,
             new_status=rotation.status,
-            details=f"Tour de {rotation.priority_employee.get_display_name()} sauté suite à une absence.",
+            details=f"{release_reason} ({rotation.priority_employee.get_display_name()}).",
         )
         return rotation
 
@@ -395,8 +513,9 @@ def _refresh_future_rotations_after_order_change(
                 wr.delete()
             continue
         new_emp = _compute_priority_employee_for_week(config, wr.week_start_date)
-        starts_at, deadline_at = compute_priority_window(
+        starts_at, deadline_at = compute_week_priority_window(
             wr.week_start_date,
+            config.booking_open_days_before,
             config.priority_deadline_weekday,
             config.priority_deadline_time,
         )
@@ -544,6 +663,8 @@ def update_rotation_configuration(
     ordered_employee_ids: list[int],
     arbitration_days_before: int | None = None,
     arbitration_cutoff_time: time | None = None,
+    booking_open_days_before: int | None = None,
+    holiday_quota_policy: str | None = None,
     now: datetime | None = None,
 ) -> RotationConfiguration:
     """
@@ -569,6 +690,8 @@ def update_rotation_configuration(
             "priority_deadline_time": config.priority_deadline_time.strftime("%H:%M"),
             "arbitration_days_before": config.arbitration_days_before,
             "arbitration_cutoff_time": config.arbitration_cutoff_time.strftime("%H:%M"),
+            "booking_open_days_before": config.booking_open_days_before,
+            "holiday_quota_policy": config.holiday_quota_policy,
             "order": prev_order_names,
         }
 
@@ -581,6 +704,10 @@ def update_rotation_configuration(
             config.arbitration_days_before = arbitration_days_before
         if arbitration_cutoff_time is not None:
             config.arbitration_cutoff_time = arbitration_cutoff_time
+        if booking_open_days_before is not None:
+            config.booking_open_days_before = booking_open_days_before
+        if holiday_quota_policy is not None:
+            config.holiday_quota_policy = holiday_quota_policy
         config.updated_by = actor
         config.save()
 
@@ -623,6 +750,8 @@ def update_rotation_configuration(
             "priority_deadline_time": priority_deadline_time.strftime("%H:%M"),
             "arbitration_days_before": config.arbitration_days_before,
             "arbitration_cutoff_time": config.arbitration_cutoff_time.strftime("%H:%M"),
+            "booking_open_days_before": config.booking_open_days_before,
+            "holiday_quota_policy": config.holiday_quota_policy,
             "order": [e.get_display_name() for e in ordered_employees],
         }
         record_audit(

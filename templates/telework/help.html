@@ -91,8 +91,11 @@
         </h2>
         <div id="faq1" class="accordion-collapse collapse show" data-bs-parent="#stFaqAccordion">
             <div class="accordion-body text-secondary small lh-lg">
-                Chaque collaborateur peut réserver jusqu'à <strong>{{ config.max_days_per_week }} jour(s) par semaine</strong> calendaire (du lundi au vendredi).
+                Chaque collaborateur peut réserver jusqu'à <strong>{{ config.max_days_per_week }} jour(s) par semaine</strong> calendaire (du lundi au vendredi),
+                <strong>{{ config.booking_open_days_before }} jour(s) à l'avance</strong> (soit dès le lundi précédent à 00:00, et jusqu'au démarrage de la semaine concernée le lundi à 00:00).
                 Les week-ends, les dates passées, les jours fériés configurés et vos jours de congé ne sont jamais réservables.
+                En semaine comportant un ou plusieurs jours fériés, le quota hebdomadaire est adapté automatiquement selon la règle active
+                (<em>{{ config.get_holiday_quota_policy_display }}</em>), sans jamais assimiler un jour férié à un congé personnel ni bloquer ses jours adjacents.
                 La capacité est plafonnée à <strong>{{ config.max_employees_per_day }} collaborateur(s) maximum par jour</strong>, sans dépassement possible.
             </div>
         </div>
@@ -132,8 +135,8 @@
             <div class="accordion-body text-secondary small lh-lg">
                 Chaque semaine, un seul collaborateur est prioritaire selon l'ordre configuré
                 {% if rotation_order_names %}(<strong>{{ rotation_order_names }}</strong>){% endif %}.
-                La fenêtre de priorité s'ouvre le <strong>lundi à 00:00</strong> et se termine par défaut le <strong>{{ config.get_priority_deadline_weekday_display }} à {{ config.priority_deadline_time|time:"H:i" }}</strong> (heure de Bruxelles).
-                Pendant cette fenêtre active, seul le collaborateur prioritaire peut créer de nouvelles réservations sur la semaine concernée ; ses collègues peuvent consulter le planning et réservent dès que la priorité est libérée.
+                La fenêtre de priorité s'ouvre le <strong>lundi d'ouverture des réservations (J-{{ config.booking_open_days_before }}) à 00:00</strong> et se termine par défaut le <strong>{{ config.get_priority_deadline_weekday_display }} à {{ config.priority_deadline_time|time:"H:i" }}</strong> (heure de Bruxelles).
+                Pendant cette fenêtre temporaire, seul le collaborateur prioritaire peut créer de nouvelles réservations sur la semaine concernée ; passé {{ config.priority_deadline_time|time:"H:i" }}, ou dès qu'il a réservé, libéré ou s'il est absent/en congé, les créneaux disponibles s'ouvrent immédiatement à tous.
             </div>
         </div>
     </div>

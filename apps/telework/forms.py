@@ -16,6 +16,8 @@ class RotationConfigurationForm(BootstrapFormMixin, forms.ModelForm):
             "priority_deadline_time",
             "arbitration_days_before",
             "arbitration_cutoff_time",
+            "booking_open_days_before",
+            "holiday_quota_policy",
         ]
         labels = {
             "rotation_start_date": "Date de début de rotation (lundi)",
@@ -25,6 +27,8 @@ class RotationConfigurationForm(BootstrapFormMixin, forms.ModelForm):
             "priority_deadline_time": "Heure limite de priorité (Europe/Brussels)",
             "arbitration_days_before": "Clôture arbitrage (J-N jours avant)",
             "arbitration_cutoff_time": "Heure limite d'arbitrage (Europe/Brussels)",
+            "booking_open_days_before": "Ouverture des réservations (jours avant la semaine)",
+            "holiday_quota_policy": "Quota si semaine avec jour(s) férié(s)",
         }
         widgets = {
             "rotation_start_date": forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),

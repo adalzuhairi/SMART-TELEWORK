@@ -3,7 +3,11 @@ import pytest
 from django.urls import reverse
 
 from apps.audit.models import AuditLog
-from apps.telework.services import create_reservation, release_priority_manually
+from apps.telework.services import (
+    create_reservation,
+    ensure_weekly_rotation,
+    release_priority_manually,
+)
 
 
 @pytest.mark.django_db
@@ -85,7 +89,8 @@ def test_api_calendar_and_reservation_endpoints(client, team_setup):
     w1 = team_setup["week1_monday"]
 
     client.force_login(adem)
-    release_priority_manually(week_start=w1, actor=adem)
+    if not ensure_weekly_rotation(w1).is_priority_released:
+        release_priority_manually(week_start=w1, actor=adem)
 
     res = client.post(
         reverse("telework:api_reservation_create"),

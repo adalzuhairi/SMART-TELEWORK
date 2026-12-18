@@ -5,16 +5,24 @@ from django.db import transaction
 from apps.accounts.models import Employee
 from apps.audit.models import AuditLog, Notification
 from apps.audit.services import create_notification, notify_employees, record_audit
-from apps.telework.models import Absence, PublicHoliday, Reservation, WeeklyRotation
+from apps.telework.models import (
+    Absence,
+    PublicHoliday,
+    Reservation,
+    RotationConfiguration,
+    WeeklyRotation,
+)
 
 from .exceptions import AbsenceConflictError, BusinessRuleError
 from .rotation_service import ensure_weekly_rotation, get_or_create_active_config
 from .time_utils import (
+    BRUSSELS_TZ,
     FRENCH_WEEKDAYS,
     format_date_fr,
     get_now,
     get_week_days,
     get_week_start,
+    number_word_fr,
 )
 
 
@@ -117,24 +125,64 @@ def compute_leave_calendar_state(
     return leave_days, adjacent_forbidden
 
 
+def compute_holiday_adjusted_quota(
+    base_quota: int,
+    holiday_count: int,
+    policy: str,
+) -> int:
+    """
+    Calcule de façon centralisée et explicite le quota hebdomadaire maximal autorisé
+    en tenant compte des jours fériés ouvrables (lundi–vendredi) de la semaine.
+    """
+    open_working_days = max(0, 5 - holiday_count)
+    if open_working_days == 0 or base_quota <= 0:
+        return 0
+    if holiday_count <= 0 or policy == RotationConfiguration.HolidayQuotaPolicy.NO_REDUCTION:
+        return min(base_quota, open_working_days)
+    if policy == RotationConfiguration.HolidayQuotaPolicy.CAP_AT_ONE:
+        return min(1, base_quota, open_working_days)
+    if policy == RotationConfiguration.HolidayQuotaPolicy.PRORATA:
+        return min(base_quota, (base_quota * open_working_days) // 5, open_working_days)
+    # Défaut : REDUCE_ONE_PER_HOLIDAY (déduire 1 jour par jour férié ouvrable)
+    return max(0, min(base_quota - holiday_count, open_working_days))
+
+
 def get_employee_week_leave_profile(
     employee: Employee,
     week_start: date,
     *,
     config_max_days: int | None = None,
+    holiday_quota_policy: str | None = None,
     exclude_absence_id: int | None = None,
     extra_ranges: list[tuple[date, date]] | None = None,
 ) -> dict:
     """
-    Calcule le profil exact de droits au télétravail d'un collaborateur sur une semaine :
-    - 0 jour de congé -> max normal (2 jours)
-    - 1 jour de congé -> max 1 jour de télétravail, jours ouvrables avant/après interdits
-    - 2+ jours de congé -> 0 jour de télétravail autorisé cette semaine
+    Calcule le profil exact de droits au télétravail d'un collaborateur sur une semaine
+    en combinant congés personnels et jours fériés :
+    - Un jour férié n'est jamais considéré comme un congé et ne déclenche aucun jour adjacent interdit.
+    - Congés : 0 -> max normal ; 1 -> max 1 jour + avant/après interdits ; 2+ -> 0 jour.
+    - Jours fériés : réduit le quota selon `holiday_quota_policy` (par défaut -1 jour/férié).
     """
     monday = get_week_start(week_start)
     week_days = get_week_days(monday)
-    if config_max_days is None:
-        config_max_days = get_or_create_active_config().max_days_per_week
+    if config_max_days is None or holiday_quota_policy is None:
+        active_config = get_or_create_active_config()
+        if config_max_days is None:
+            config_max_days = active_config.max_days_per_week
+        if holiday_quota_policy is None:
+            holiday_quota_policy = active_config.holiday_quota_policy
+
+    week_blocking_holidays = sorted(
+        PublicHoliday.objects.filter(date__in=week_days, is_blocking=True).values_list(
+            "date", flat=True
+        )
+    )
+    holiday_count = len(week_blocking_holidays)
+    holiday_adjusted_quota = compute_holiday_adjusted_quota(
+        config_max_days,
+        holiday_count,
+        holiday_quota_policy,
+    )
 
     leave_days, adjacent_forbidden = compute_leave_calendar_state(
         employee,
@@ -148,23 +196,47 @@ def get_employee_week_leave_profile(
     leave_count = len(week_leave_days)
 
     if leave_count >= 2:
-        allowed_weekly_quota = 0
+        leave_adjusted_quota = 0
     elif leave_count == 1:
-        allowed_weekly_quota = min(1, config_max_days)
+        leave_adjusted_quota = min(1, config_max_days)
     else:
-        allowed_weekly_quota = config_max_days
+        leave_adjusted_quota = config_max_days
+
+    allowed_weekly_quota = min(leave_adjusted_quota, holiday_adjusted_quota)
 
     week_adjacent_forbidden = [
-        d for d in week_days if d in adjacent_forbidden and d not in leave_days
+        d
+        for d in week_days
+        if d in adjacent_forbidden
+        and d not in leave_days
+        and d not in week_blocking_holidays
     ]
     if allowed_weekly_quota == 0:
         forbidden_days = set(week_days)
     else:
-        forbidden_days = set(week_leave_days) | set(week_adjacent_forbidden)
+        forbidden_days = (
+            set(week_blocking_holidays)
+            | set(week_leave_days)
+            | set(week_adjacent_forbidden)
+        )
 
     allowed_days = [d for d in week_days if d not in forbidden_days]
 
     warnings: list[str] = []
+    if holiday_count > 0:
+        plural = "s" if holiday_count > 1 else ""
+        if holiday_adjusted_quota == 0:
+            warnings.append(
+                f"Cette semaine comporte {holiday_count} jour{plural} férié{plural} : "
+                "aucun jour de télétravail n'est autorisé cette semaine."
+            )
+        elif holiday_adjusted_quota < config_max_days:
+            word = number_word_fr(holiday_adjusted_quota)
+            warnings.append(
+                f"Cette semaine comporte {holiday_count} jour{plural} férié{plural} : "
+                f"votre quota hebdomadaire de télétravail est limité à {word} jour{'s' if holiday_adjusted_quota > 1 else ''}."
+            )
+
     if leave_count >= 2:
         warnings.append(
             "Vous avez déclaré au moins deux jours de congé cette semaine. "
@@ -196,8 +268,12 @@ def get_employee_week_leave_profile(
     return {
         "week_start": monday,
         "week_days": week_days,
+        "holiday_days": week_blocking_holidays,
+        "holiday_count": holiday_count,
+        "holiday_adjusted_quota": holiday_adjusted_quota,
         "leave_days": week_leave_days,
         "leave_count": leave_count,
+        "leave_adjusted_quota": leave_adjusted_quota,
         "allowed_weekly_quota": allowed_weekly_quota,
         "adjacent_forbidden_days": week_adjacent_forbidden,
         "forbidden_days": forbidden_days,
@@ -252,6 +328,7 @@ def find_leave_conflicts(
             employee,
             ws,
             config_max_days=config.max_days_per_week,
+            holiday_quota_policy=config.holiday_quota_policy,
             exclude_absence_id=exclude_absence_id,
             extra_ranges=[(start_date, end_date)],
         )
@@ -351,23 +428,40 @@ def _skip_priority_weeks_if_full_leave(
     reason: str,
     now: datetime,
 ):
-    """Si un collaborateur est en congé toute la semaine (ou 0 droit TT), libère son éventuelle priorité active."""
+    """
+    Si le collaborateur prioritaire n'a plus aucun droit au télétravail sur une semaine
+    (congé couvrant la semaine ou ≥ 2 jours de congé) OU est en congé pendant la fenêtre de priorité,
+    libère immédiatement sa priorité pour ne pas bloquer l'équipe.
+    """
+    config = get_or_create_active_config()
     cursor = get_week_start(start_date)
     last_week = get_week_start(end_date)
-    affected_weeks: list[date] = []
+    candidate_weeks: set[date] = set()
     while cursor <= last_week:
-        affected_weeks.append(cursor)
+        candidate_weeks.add(cursor)
+        candidate_weeks.add(cursor + timedelta(days=7))
         cursor += timedelta(days=7)
 
-    for ws in affected_weeks:
+    for ws in sorted(candidate_weeks):
         rotation = ensure_weekly_rotation(ws, lock=True, now=now)
+        if rotation.priority_employee_id != employee.pk or rotation.is_priority_released:
+            continue
+
         week_end = ws + timedelta(days=4)
         is_full_week = start_date <= ws and end_date >= week_end
-        if (
-            rotation.priority_employee_id == employee.pk
-            and not rotation.is_priority_released
-            and is_full_week
-        ):
+        p_start_date = rotation.priority_starts_at.astimezone(BRUSSELS_TZ).date()
+        p_end_date = rotation.priority_deadline_at.astimezone(BRUSSELS_TZ).date()
+        covers_priority_window = start_date <= p_start_date and end_date >= p_end_date
+
+        profile = get_employee_week_leave_profile(
+            employee,
+            ws,
+            config_max_days=rotation.max_days_per_week_snapshot or config.max_days_per_week,
+            holiday_quota_policy=config.holiday_quota_policy,
+        )
+        no_telework_left = profile["allowed_weekly_quota"] == 0 or not profile["allowed_days"]
+
+        if is_full_week or covers_priority_window or no_telework_left:
             prev_status = rotation.status
             rotation.status = WeeklyRotation.Status.SKIPPED
             rotation.released_at = now

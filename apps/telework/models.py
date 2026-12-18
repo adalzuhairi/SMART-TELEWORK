@@ -16,6 +16,24 @@ class RotationConfiguration(models.Model):
         (4, "Vendredi"),
     ]
 
+    class HolidayQuotaPolicy(models.TextChoices):
+        REDUCE_ONE_PER_HOLIDAY = (
+            "REDUCE_ONE_PER_HOLIDAY",
+            "Déduire 1 jour par jour férié ouvrable (ex. 1 férié = 1 jour max, 2+ = 0)",
+        )
+        CAP_AT_ONE = (
+            "CAP_AT_ONE",
+            "Plafonner à 1 jour dès qu'un jour férié est présent (0 si aucun jour ouvré)",
+        )
+        PRORATA = (
+            "PRORATA",
+            "Prorata des jours ouvrables restants (arrondi inférieur)",
+        )
+        NO_REDUCTION = (
+            "NO_REDUCTION",
+            "Aucune réduction de quota (jours fériés bloqués uniquement)",
+        )
+
     name = models.CharField(
         max_length=100,
         default="Configuration active",
@@ -51,6 +69,17 @@ class RotationConfiguration(models.Model):
     arbitration_cutoff_time = models.TimeField(
         default=time(14, 0),
         verbose_name="Heure limite d'arbitrage (Europe/Brussels)",
+    )
+    booking_open_days_before = models.PositiveSmallIntegerField(
+        default=7,
+        validators=[MinValueValidator(1), MaxValueValidator(28)],
+        verbose_name="Ouverture des réservations (J-N jours avant le lundi)",
+    )
+    holiday_quota_policy = models.CharField(
+        max_length=32,
+        choices=HolidayQuotaPolicy.choices,
+        default=HolidayQuotaPolicy.REDUCE_ONE_PER_HOLIDAY,
+        verbose_name="Règle de quota en semaine avec jour(s) férié(s)",
     )
     is_active = models.BooleanField(default=True, verbose_name="Active")
     updated_by = models.ForeignKey(

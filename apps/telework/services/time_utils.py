@@ -82,6 +82,37 @@ def compute_priority_window(
     return starts_at, deadline_at
 
 
+def compute_booking_window(
+    week_start: date,
+    open_days_before: int = 7,
+) -> tuple[datetime, datetime]:
+    """
+    Calcule la fenêtre de réservation d'une semaine cible en heure locale Europe/Brussels :
+    - Ouverture : lundi précédent (week_start - open_days_before jours) à 00:00.
+    - Fermeture : week_start à 00:00 (dès que la semaine cible commence).
+    """
+    monday = get_week_start(week_start)
+    opens_date = monday - timedelta(days=open_days_before)
+    opens_at = datetime.combine(opens_date, time(0, 0), tzinfo=BRUSSELS_TZ)
+    closes_at = datetime.combine(monday, time(0, 0), tzinfo=BRUSSELS_TZ)
+    return opens_at, closes_at
+
+
+def compute_week_priority_window(
+    week_start: date,
+    open_days_before: int = 7,
+    deadline_weekday: int = 0,
+    deadline_time: time = time(12, 0),
+) -> tuple[datetime, datetime]:
+    """
+    Ancre la fenêtre de priorité temporaire (lundi 00:00 -> lundi 12:00 par défaut)
+    sur l'ouverture des réservations (J-open_days_before avant week_start).
+    """
+    monday = get_week_start(week_start)
+    priority_anchor_monday = get_week_start(monday - timedelta(days=open_days_before))
+    return compute_priority_window(priority_anchor_monday, deadline_weekday, deadline_time)
+
+
 def compute_arbitration_cutoff(
     target_date: date,
     days_before: int = 1,

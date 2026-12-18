@@ -57,12 +57,16 @@ def test_03_daily_capacity_enforced(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
-    # Après clôture d'arbitrage (J-1 14h05), la 3e réservation est confirmée immédiatement et la 4e bloquée
-    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+    cfg = team_setup["config"]
+    cfg.arbitration_days_before = 4
+    cfg.save(update_fields=["arbitration_days_before"])
+    now_open_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    # Après clôture d'arbitrage (dimanche J-4 14h05, avant début de S1), 3e confirmée et 4e bloquée
+    now_post_cutoff = datetime.combine(w1 - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
     # Adem (prioritaire) libère d'abord la priorité après 1 réservation le jeudi
-    create_reservation(employee=adem, target_date=thursday, actor=adem)
-    release_priority_manually(week_start=w1, actor=adem)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_open_mon)
+    release_priority_manually(week_start=w1, actor=adem, now=now_open_mon)
 
     create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_post_cutoff)
     create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_post_cutoff)
@@ -79,7 +83,7 @@ def test_04_priority_blocks_others_before_release(team_setup):
     """TEST 4 – Priorité : Ahmed est prioritaire en semaine 2, Julien ne peut pas réserver avant libération."""
     julien = team_setup["julien"]
     w2 = team_setup["week2_monday"]
-    now_in_window = datetime.combine(w2, time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_in_window = datetime.combine(w2 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
 
     with pytest.raises(BusinessRuleError) as exc:
         create_reservation(employee=julien, target_date=w2, actor=julien, now=now_in_window)
@@ -94,7 +98,7 @@ def test_05_priority_auto_released_after_two_days(team_setup):
     ahmed = team_setup["ahmed"]
     julien = team_setup["julien"]
     w2 = team_setup["week2_monday"]
-    now_in_window = datetime.combine(w2, time(9, 30), tzinfo=BRUSSELS_TZ)
+    now_in_window = datetime.combine(w2 - timedelta(days=7), time(9, 30), tzinfo=BRUSSELS_TZ)
 
     create_reservation(employee=ahmed, target_date=w2, actor=ahmed, now=now_in_window)
     create_reservation(employee=ahmed, target_date=w2 + timedelta(days=1), actor=ahmed, now=now_in_window)
@@ -117,7 +121,7 @@ def test_06_manual_priority_release_after_one_day(team_setup):
     ahmed = team_setup["ahmed"]
     julien = team_setup["julien"]
     w2 = team_setup["week2_monday"]
-    now_in_window = datetime.combine(w2, time(9, 30), tzinfo=BRUSSELS_TZ)
+    now_in_window = datetime.combine(w2 - timedelta(days=7), time(9, 30), tzinfo=BRUSSELS_TZ)
 
     create_reservation(employee=ahmed, target_date=w2, actor=ahmed, now=now_in_window)
     rotation = release_priority_manually(week_start=w2, actor=ahmed, now=now_in_window)
@@ -147,7 +151,7 @@ def test_07_priority_deadline_expiration(team_setup):
     """TEST 7 – Échéance : une fois lundi 12:00 passé, les autres collaborateurs peuvent réserver."""
     julien = team_setup["julien"]
     w2 = team_setup["week2_monday"]
-    after_deadline = datetime.combine(w2, time(12, 1), tzinfo=BRUSSELS_TZ)
+    after_deadline = datetime.combine(w2 - timedelta(days=7), time(12, 1), tzinfo=BRUSSELS_TZ)
 
     res = create_reservation(
         employee=julien,
@@ -169,7 +173,7 @@ def test_08_absence_skips_priority_and_preserves_cycle(team_setup):
     adem = team_setup["adem"]
     w3 = team_setup["week3_monday"]
     w4 = team_setup["week4_monday"]
-    now_w3 = datetime.combine(w3, time(8, 30), tzinfo=BRUSSELS_TZ)
+    now_w3 = datetime.combine(w3 - timedelta(days=7), time(8, 30), tzinfo=BRUSSELS_TZ)
 
     declare_absence(
         employee=julien,
@@ -233,9 +237,13 @@ def test_09_cancellation_frees_slot_and_logs_audit(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
-    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+    cfg = team_setup["config"]
+    cfg.arbitration_days_before = 4
+    cfg.save(update_fields=["arbitration_days_before"])
+    now_open_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_post_cutoff = datetime.combine(w1 - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
-    release_priority_manually(week_start=w1, actor=adem)
+    release_priority_manually(week_start=w1, actor=adem, now=now_open_mon)
     create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_post_cutoff)
     create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_post_cutoff)
     res_karim = create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_post_cutoff)

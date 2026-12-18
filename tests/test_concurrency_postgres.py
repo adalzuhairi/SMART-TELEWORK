@@ -4,7 +4,7 @@ from threading import Barrier
 import pytest
 from django.db import close_old_connections, connection, connections
 
-from apps.telework.models import Absence, Reservation, WeeklyRotation
+from apps.telework.models import Absence, PublicHoliday, Reservation, WeeklyRotation
 from apps.telework.services import (
     AbsenceConflictError,
     BusinessRuleError,
@@ -35,8 +35,11 @@ def test_14_concurrent_last_slot_postgresql(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
-    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+    cfg = team_setup["config"]
+    cfg.arbitration_days_before = 4
+    cfg.save(update_fields=["arbitration_days_before"])
+    now_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_post_cutoff = datetime.combine(w1 - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
     release_priority_manually(week_start=w1, actor=adem, now=now_mon)
     create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_post_cutoff)
@@ -126,8 +129,11 @@ def test_concurrent_cancel_and_book_postgresql(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     friday = w1 + timedelta(days=4)
-    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_post_cutoff = datetime.combine(friday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+    cfg = team_setup["config"]
+    cfg.arbitration_days_before = 5
+    cfg.save(update_fields=["arbitration_days_before"])
+    now_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_post_cutoff = datetime.combine(w1 - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
     release_priority_manually(week_start=w1, actor=adem, now=now_mon)
     create_reservation(employee=adem, target_date=friday, actor=adem, now=now_post_cutoff)
@@ -307,8 +313,8 @@ def test_concurrent_pending_submissions_and_settlement_postgresql(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
-    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_before = datetime.combine(thursday - timedelta(days=1), time(11, 0), tzinfo=BRUSSELS_TZ)
+    now_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(w1 - timedelta(days=3), time(11, 0), tzinfo=BRUSSELS_TZ)
     now_after = datetime.combine(thursday - timedelta(days=1), time(14, 0), tzinfo=BRUSSELS_TZ)
 
     # Seed : Ahmed avait jeudi la semaine précédente, donc Julien est mieux classé pour l'équité
@@ -382,3 +388,40 @@ def test_concurrent_pending_submissions_and_settlement_postgresql(team_setup):
         Reservation.objects.filter(employee=ahmed, date=thursday, status=Reservation.Status.CONFIRMED).exists()
         is False
     )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="Exige PostgreSQL pour valider le verrouillage du quota adapté en semaine fériée.",
+)
+def test_concurrent_holiday_quota_enforced_postgresql(team_setup):
+    """
+    Concurrence PostgreSQL – Semaine avec 1 jour férié (quota = 1) :
+    Deux requêtes simultanées du même collaborateur ne peuvent jamais aboutir à 2 réservations confirmées.
+    """
+    adem = team_setup["adem"]
+    w1 = team_setup["week1_monday"]
+    PublicHoliday.objects.create(date=w1 + timedelta(days=4), name="Jour férié", is_blocking=True)
+    now_open = datetime.combine(w1 - timedelta(days=6), time(10, 0), tzinfo=BRUSSELS_TZ)
+    barrier = Barrier(2)
+
+    def attempt(target_date):
+        close_old_connections()
+        barrier.wait(timeout=5)
+        try:
+            create_reservation(employee=adem, target_date=target_date, actor=adem, now=now_open)
+            return "SUCCESS"
+        except BusinessRuleError as exc:
+            return exc.code
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        r1 = pool.submit(attempt, w1)
+        r2 = pool.submit(attempt, w1 + timedelta(days=1))
+        outcomes = [r1.result(), r2.result()]
+
+    assert outcomes.count("SUCCESS") == 1
+    assert outcomes.count("WEEKLY_LIMIT_WITH_HOLIDAY_REACHED") == 1
+    assert Reservation.objects.filter(employee=adem, week_start_date=w1, status=Reservation.Status.CONFIRMED).count() == 1

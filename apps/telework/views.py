@@ -103,6 +103,12 @@ def dashboard_view(request):
         )
 
     overview = get_week_overview(current_monday, now=now)
+    leave_profile = get_employee_week_leave_profile(
+        request.user,
+        current_monday,
+        config_max_days=overview["weekly_limit"],
+        holiday_quota_policy=overview["config"].holiday_quota_policy,
+    )
     user_week_reservations = [
         r for r in overview["reservations"] if r.employee_id == request.user.pk
     ]
@@ -137,9 +143,11 @@ def dashboard_view(request):
         )
     )
 
-    remaining_weekly = max(0, overview["weekly_limit"] - len(user_week_reservations))
+    effective_weekly_limit = min(overview["weekly_limit"], leave_profile["allowed_weekly_quota"])
+    remaining_weekly = max(0, effective_weekly_limit - len(user_week_reservations))
     user_can_book_now = (
         request.user.is_active
+        and overview["is_booking_window_open"]
         and remaining_weekly > 0
         and (
             overview["rotation"].is_priority_released
@@ -155,6 +163,7 @@ def dashboard_view(request):
         "user_week_reservations": user_week_reservations,
         "user_booked_dates": {r.date for r in user_week_reservations},
         "user_booked_count": len(user_week_reservations),
+        "effective_weekly_limit": effective_weekly_limit,
         "user_remaining_weekly": remaining_weekly,
         "user_can_book_now": user_can_book_now,
         "next_user_reservation": next_user_reservation,
@@ -236,7 +245,12 @@ def reservations_view(request):
     """Interface de réservation guidée et gestion des réservations personnelles."""
     now = get_now()
     today = now.date()
-    week_start = _parse_week_param(request)
+    raw_week = request.GET.get("week", "").strip()
+    if raw_week:
+        week_start = _parse_week_param(request)
+    else:
+        # Par défaut, affiche la semaine ouverte à la réservation (1 semaine à l'avance)
+        week_start = get_week_start(today) + timedelta(days=7)
     team_employees = get_rotation_order()
     if not team_employees:
         return redirect("telework:dashboard")
@@ -246,6 +260,7 @@ def reservations_view(request):
         request.user,
         week_start,
         config_max_days=overview["weekly_limit"],
+        holiday_quota_policy=overview["config"].holiday_quota_policy,
     )
     user_week_reservations = [
         r for r in overview["reservations"] if r.employee_id == request.user.pk
@@ -277,6 +292,7 @@ def reservations_view(request):
 
     priority_blocks_user = (
         not overview["rotation"].is_priority_released
+        and overview["effective_status"] == WeeklyRotation.Status.ACTIVE
         and request.user.pk != overview["rotation"].priority_employee_id
     )
     effective_weekly_limit = min(overview["weekly_limit"], leave_profile["allowed_weekly_quota"])
@@ -290,6 +306,12 @@ def reservations_view(request):
         if d["is_past"]:
             can_book = False
             reason = "Date passée"
+        elif overview["is_week_already_started"]:
+            can_book = False
+            reason = "Semaine déjà commencée"
+        elif overview["is_before_booking_open"]:
+            can_book = False
+            reason = f"Ouvre le {overview['booking_opens_at_local']:%d/%m/%Y}"
         elif d["is_blocked"]:
             can_book = False
             reason = f"Jour férié ({d['holiday'].name})"
@@ -298,7 +320,10 @@ def reservations_view(request):
             reason = "Congé déclaré"
         elif leave_profile["allowed_weekly_quota"] == 0:
             can_book = False
-            reason = "Aucun télétravail (2+ jours de congé)"
+            if leave_profile["leave_count"] >= 2:
+                reason = "Aucun télétravail (2+ jours de congé)"
+            else:
+                reason = "Aucun télétravail (jours fériés)"
         elif d["date"] in user_adjacent_forbidden_dates:
             can_book = False
             reason = "Jour adjacent au congé (interdit)"
@@ -348,6 +373,7 @@ def reservations_view(request):
         "prev_week": week_start - timedelta(days=7),
         "next_week": week_start + timedelta(days=7),
         "current_week": get_week_start(today),
+        "open_week": get_week_start(today) + timedelta(days=7),
         "user_booked_count": len(user_week_reservations),
         "user_pending_count": len(user_week_pending),
         "user_remaining_weekly": max(0, effective_weekly_limit - len(user_week_reservations)),
@@ -977,6 +1003,8 @@ def admin_update_config(request):
                 ordered_employee_ids=ordered_ids,
                 arbitration_days_before=form.cleaned_data["arbitration_days_before"],
                 arbitration_cutoff_time=form.cleaned_data["arbitration_cutoff_time"],
+                booking_open_days_before=form.cleaned_data["booking_open_days_before"],
+                holiday_quota_policy=form.cleaned_data["holiday_quota_policy"],
             )
             messages.success(
                 request,

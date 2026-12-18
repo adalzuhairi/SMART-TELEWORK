@@ -14,19 +14,23 @@ Elle gère les réservations hebdomadaires de télétravail pour une équipe de 
 - **Rotation hebdomadaire équitable (`Adem → Ahmed → Julien → Karim`)** :
   - Calcul automatique à partir d'une date de référence configurable.
   - Persistance des enregistrements `WeeklyRotation` en base afin de préserver l'intégrité historique lors des modifications futures.
-- **Fenêtre de priorité configurable** :
-  - Par défaut du **lundi 00:00 au lundi 12:00** (`Europe/Brussels`, gestion automatique heure d'été/hiver).
-  - Libération automatique à la 2e réservation du collaborateur prioritaire, à l'échéance, en cas d'absence déclarée, ou par libération manuelle.
+- **Fenêtre d'ouverture (1 semaine à l'avance) & priorité temporaire** :
+  - Par défaut (`booking_open_days_before=7`), les réservations d'une semaine s'ouvrent **le lundi précédent à 00:00** et se clôturent dès le début de la semaine cible (**lundi 00:00 `Europe/Brussels`**), sauf exception administrative explicite.
+  - La priorité s'exerce temporairement le lundi d'ouverture de **00:00 à 12:00** (`Europe/Brussels`, gestion automatique heure d'été/hiver).
+  - Libération automatique dès que le collaborateur prioritaire atteint son quota adapté, à 12:00, en cas d'absence/congé pendant la fenêtre ou sans droit au télétravail, ou par libération manuelle.
+- **Jours fériés, congés autonomes (« Mes congés ») & arbitrage équitable (`PENDING`)** :
+  - Les jours fériés ne sont jamais réservables, ne sont jamais assimilés à des congés personnels et réduisent le quota hebdomadaire selon la règle configurable (`holiday_quota_policy`, par défaut `-1` jour par jour férié ouvrable).
+  - Congés autonomes : 1 jour de congé limite à 1 jour de télétravail avec jours adjacents interdits ; 2+ jours suppriment le télétravail de la semaine ; les réservations confirmées en conflit ne sont jamais supprimées automatiquement.
+  - File d'arbitrage `PENDING` sur la dernière place disponible avant **J-1 à 14:00** (`Europe/Brussels`) avec départage automatique selon le moteur d'équité.
 - **Validation stricte côté serveur & concurrence PostgreSQL** :
   - Maximum 2 jours par semaine et par collaborateur (configurable).
   - Capacité maximale de 3 collaborateurs par jour (configurable).
   - Jours ouvrables uniquement (lundi–vendredi), blocage des jours fériés et des dates passées.
-  - Transactions atomiques avec verrouillage de lignes PostgreSQL (`select_for_update()`) dans un ordre canonique (`Employee → WeeklyRotation → DailyCapacityLock`) + contrainte d'unicité partielle en base.
+  - Transactions atomiques avec verrouillage de lignes PostgreSQL (`select_for_update()` et verrou consultatif par date pour l'arbitrage) dans un ordre canonique + contraintes d'unicité partielles en base.
 - **Interface SaaS moderne en français (`DD/MM/YYYY`)** :
   - Tableau de bord avec carte de priorité, compte à rebours, résumé personnel et graphiques Chart.js.
   - Planning hebdomadaire en matrice d'équipe + calendrier interactif FullCalendar.
-  - Interface de réservation avec modales de confirmation.
-  - Page Rotation, Journal d'audit immuable et Notifications applicatives.
+  - Interface de réservation guidée, gestion autonome « Mes congés », Page Rotation, Journal d'audit immuable, Notifications et Centre **Aide & FAQ** (`/aide/`).
 - **Administration & Reporting** :
   - Gestion des comptes, de la rotation, des limites, des absences (avec décision explicite en cas de réservations existantes), des jours fériés et des corrections exceptionnelles.
   - Exports **PDF hebdomadaire**, **PDF mensuel** et **Excel (.xlsx)** multi-feuilles.

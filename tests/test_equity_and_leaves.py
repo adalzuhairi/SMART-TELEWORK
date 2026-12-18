@@ -116,13 +116,17 @@ def test_equity_05_lower_priority_still_books_available_slot(team_setup):
     # Ahmed a déjà eu jeudi la semaine précédente (priorité réduite pour jeudi W1)
     _seed_past_confirmed(ahmed, prev_w + timedelta(days=3), rot_prev)
 
-    release_priority_manually(week_start=w1, actor=adem)
+    cfg = team_setup["config"]
+    cfg.arbitration_days_before = 4
+    cfg.save(update_fields=["arbitration_days_before"])
+    now_open_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    release_priority_manually(week_start=w1, actor=adem, now=now_open_mon)
     thursday = w1 + timedelta(days=3)
-    create_reservation(employee=adem, target_date=thursday, actor=adem)
-    create_reservation(employee=julien, target_date=thursday, actor=julien)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_open_mon)
+    create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_open_mon)
 
     # Il reste 1 place sur 3 -> après l'heure d'arbitrage, Ahmed (bien que moins prioritaire) peut la réserver immédiatement
-    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+    now_post_cutoff = datetime.combine(w1 - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
     res_ahmed = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_post_cutoff)
     assert res_ahmed.status == Reservation.Status.CONFIRMED
 
@@ -141,13 +145,17 @@ def test_equity_06_07_last_slot_contention_and_capacity_cap(team_setup):
     # Ahmed a eu jeudi la semaine dernière (donc moins prioritaire que Karim pour la dernière place)
     _seed_past_confirmed(ahmed, prev_w + timedelta(days=3), rot_prev)
 
-    release_priority_manually(week_start=w1, actor=adem)
+    cfg = team_setup["config"]
+    cfg.arbitration_days_before = 4
+    cfg.save(update_fields=["arbitration_days_before"])
+    now_open_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    release_priority_manually(week_start=w1, actor=adem, now=now_open_mon)
     thursday = w1 + timedelta(days=3)
-    create_reservation(employee=adem, target_date=thursday, actor=adem)
-    create_reservation(employee=julien, target_date=thursday, actor=julien)
+    create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_open_mon)
+    create_reservation(employee=julien, target_date=thursday, actor=julien, now=now_open_mon)
 
     # Ahmed et Karim demandent tous deux la dernière place après clôture d'arbitrage -> Karim l'emporte par équité
-    now_post_cutoff = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
+    now_post_cutoff = datetime.combine(w1 - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
     outcome = resolve_slot_contention(target_date=thursday, candidates=[ahmed, karim], now=now_post_cutoff)
     assert len(outcome["allocated"]) == 1
     assert outcome["allocated"][0]["employee"] == karim
@@ -262,8 +270,9 @@ def test_leave_12_15_16_two_or_more_days_continuous_and_separated(team_setup):
     profile = get_employee_week_leave_profile(ahmed, w2)
     assert profile["allowed_weekly_quota"] == 0
     assert profile["allowed_days"] == []
+    now_w2 = datetime.combine(w2 - timedelta(days=5), time(10, 0), tzinfo=BRUSSELS_TZ)
     with pytest.raises(BusinessRuleError) as exc_w2:
-        create_reservation(employee=ahmed, target_date=w2 + timedelta(days=2), actor=ahmed)
+        create_reservation(employee=ahmed, target_date=w2 + timedelta(days=2), actor=ahmed, now=now_w2)
     assert exc_w2.value.code == "LEAVE_ZERO_TELEWORK_WEEK"
 
 
@@ -281,7 +290,8 @@ def test_leave_17_23_24_conflicts_never_delete_reservations(team_setup):
     thu = w1 + timedelta(days=3)
     fri = w1 + timedelta(days=4)
 
-    release_priority_manually(week_start=w1, actor=adem)
+    now_open_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    release_priority_manually(week_start=w1, actor=adem, now=now_open_mon)
     res_wed = create_reservation(employee=ahmed, target_date=wed, actor=ahmed)
     res_fri = create_reservation(employee=ahmed, target_date=fri, actor=ahmed)
 
@@ -494,8 +504,8 @@ def test_arbitration_two_slots_confirmed_third_pending_and_single_candidate_wins
     _seed_past_confirmed(ahmed, prev_w + timedelta(days=3), rot_prev)
 
     thursday = w1 + timedelta(days=3)
-    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_before = datetime.combine(thursday - timedelta(days=1), time(10, 0), tzinfo=BRUSSELS_TZ)
+    now_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(w1 - timedelta(days=5), time(10, 0), tzinfo=BRUSSELS_TZ)
     now_after = datetime.combine(thursday - timedelta(days=1), time(14, 1), tzinfo=BRUSSELS_TZ)
 
     release_priority_manually(week_start=w1, actor=adem, now=now_mon)
@@ -535,9 +545,9 @@ def test_arbitration_sequential_candidates_best_equity_wins(team_setup):
     _seed_past_confirmed(ahmed, prev_w + timedelta(days=3), rot_prev)
 
     thursday = w1 + timedelta(days=3)
-    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_t1 = datetime.combine(thursday - timedelta(days=2), time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_t2 = datetime.combine(thursday - timedelta(days=1), time(11, 30), tzinfo=BRUSSELS_TZ)
+    now_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_t1 = datetime.combine(w1 - timedelta(days=5), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_t2 = datetime.combine(w1 - timedelta(days=2), time(11, 30), tzinfo=BRUSSELS_TZ)
     now_after = datetime.combine(thursday - timedelta(days=1), time(14, 0), tzinfo=BRUSSELS_TZ)
 
     release_priority_manually(week_start=w1, actor=adem, now=now_mon)
@@ -591,8 +601,8 @@ def test_arbitration_skips_ineligible_winner_by_leave_or_quota(team_setup):
 
     thursday = w1 + timedelta(days=3)
     friday = w1 + timedelta(days=4)
-    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_before = datetime.combine(thursday - timedelta(days=1), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(w1 - timedelta(days=5), time(9, 0), tzinfo=BRUSSELS_TZ)
     now_after = datetime.combine(thursday - timedelta(days=1), time(14, 0), tzinfo=BRUSSELS_TZ)
 
     release_priority_manually(week_start=w1, actor=adem, now=now_mon)
@@ -623,8 +633,8 @@ def test_arbitration_skips_candidate_who_exhausted_weekly_quota_meanwhile(team_s
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
-    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_before = datetime.combine(thursday - timedelta(days=1), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(w1 - timedelta(days=5), time(9, 0), tzinfo=BRUSSELS_TZ)
     now_after = datetime.combine(thursday - timedelta(days=1), time(14, 5), tzinfo=BRUSSELS_TZ)
 
     release_priority_manually(week_start=w1, actor=adem, now=now_mon)
@@ -635,8 +645,9 @@ def test_arbitration_skips_candidate_who_exhausted_weekly_quota_meanwhile(team_s
     r_ahmed = create_reservation(employee=ahmed, target_date=thursday, actor=ahmed, now=now_before)
 
     # Karim confirme ensuite lundi et mardi (quota 2/2 atteint avant l'arbitrage de jeudi)
-    create_reservation(employee=karim, target_date=w1, actor=karim, now=now_mon)
-    create_reservation(employee=karim, target_date=w1 + timedelta(days=1), actor=karim, now=now_mon)
+    now_mon_pm = datetime.combine(w1 - timedelta(days=7), time(13, 0), tzinfo=BRUSSELS_TZ)
+    create_reservation(employee=karim, target_date=w1, actor=karim, now=now_mon_pm)
+    create_reservation(employee=karim, target_date=w1 + timedelta(days=1), actor=karim, now=now_mon_pm)
 
     settle_pending_reservations_for_date(thursday, now=now_after)
     r_karim.refresh_from_db()
@@ -658,8 +669,8 @@ def test_arbitration_withdraw_own_pending_and_admin_cutoff_config(team_setup):
     karim = team_setup["karim"]
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
-    now_mon = datetime.combine(w1, time(9, 0), tzinfo=BRUSSELS_TZ)
-    now_before = datetime.combine(thursday - timedelta(days=1), time(10, 0), tzinfo=BRUSSELS_TZ)
+    now_mon = datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ)
+    now_before = datetime.combine(w1 - timedelta(days=5), time(10, 0), tzinfo=BRUSSELS_TZ)
 
     release_priority_manually(week_start=w1, actor=adem, now=now_mon)
     create_reservation(employee=adem, target_date=thursday, actor=adem, now=now_before)
@@ -669,14 +680,16 @@ def test_arbitration_withdraw_own_pending_and_admin_cutoff_config(team_setup):
 
     # Karim ne peut pas retirer la demande PENDING d'Ahmed
     with pytest.raises(BusinessRuleError) as exc:
-        cancel_reservation(reservation_id=r_ahmed.pk, actor=karim)
+        cancel_reservation(reservation_id=r_ahmed.pk, actor=karim, now=now_before)
     assert exc.value.code == "UNAUTHORIZED"
 
     # Ahmed retire sa propre demande PENDING
-    cancelled = cancel_reservation(reservation_id=r_ahmed.pk, actor=ahmed, reason="Changement d'organisation")
+    cancelled = cancel_reservation(
+        reservation_id=r_ahmed.pk, actor=ahmed, reason="Changement d'organisation", now=now_before
+    )
     assert cancelled.status == Reservation.Status.CANCELLED
 
-    # L'administrateur reconfigure l'arbitrage à J-1 10:00 -> à 10:05 le lendemain J-1, confirmation immédiate
+    # L'administrateur reconfigure l'arbitrage à J-4 10:00 -> dimanche J-4 10:05 (avant début S1), confirmation immédiate
     from apps.telework.services import update_rotation_configuration
 
     update_rotation_configuration(
@@ -687,11 +700,11 @@ def test_arbitration_withdraw_own_pending_and_admin_cutoff_config(team_setup):
         priority_deadline_weekday=0,
         priority_deadline_time=time(12, 0),
         ordered_employee_ids=[adem.pk, ahmed.pk, julien.pk, karim.pk],
-        arbitration_days_before=1,
+        arbitration_days_before=4,
         arbitration_cutoff_time=time(10, 0),
         now=datetime.combine(w1 - timedelta(days=7), time(9, 0), tzinfo=BRUSSELS_TZ),
     )
-    now_1005 = datetime.combine(thursday - timedelta(days=1), time(10, 5), tzinfo=BRUSSELS_TZ)
+    now_1005 = datetime.combine(w1 - timedelta(days=1), time(10, 5), tzinfo=BRUSSELS_TZ)
     r_karim = create_reservation(employee=karim, target_date=thursday, actor=karim, now=now_1005)
     assert r_karim.status == Reservation.Status.CONFIRMED
 
@@ -706,7 +719,10 @@ def test_arbitration_ui_and_api_pending_flow(client, team_setup):
     w1 = team_setup["week1_monday"]
     thursday = w1 + timedelta(days=3)
 
-    release_priority_manually(week_start=w1, actor=adem)
+    from apps.telework.services import ensure_weekly_rotation
+
+    if not ensure_weekly_rotation(w1).is_priority_released:
+        release_priority_manually(week_start=w1, actor=adem)
     create_reservation(employee=adem, target_date=thursday, actor=adem)
     create_reservation(employee=julien, target_date=thursday, actor=julien)
 
