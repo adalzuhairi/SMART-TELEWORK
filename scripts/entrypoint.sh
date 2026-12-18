@@ -4,6 +4,9 @@ set -eu
 echo "Application des migrations PostgreSQL..."
 python manage.py migrate --noinput
 
+echo "Initialisation de la table de cache PostgreSQL..."
+python manage.py createcachetable
+
 echo "Vérification de l'administrateur initial..."
 python manage.py create_initial_admin --auto
 

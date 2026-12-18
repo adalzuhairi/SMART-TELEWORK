@@ -13,3 +13,11 @@ class AbsenceConflictError(BusinessRuleError):
     def __init__(self, message: str, existing_reservations: list):
         self.existing_reservations = existing_reservations
         super().__init__("ABSENCE_RESERVATION_CONFLICT", message)
+
+
+class HolidayConflictError(BusinessRuleError):
+    """Erreur levée lorsqu'un jour férié bloquant recouvre des réservations existantes sans décision explicite."""
+
+    def __init__(self, message: str, existing_reservations: list):
+        self.existing_reservations = existing_reservations
+        super().__init__("HOLIDAY_RESERVATION_CONFLICT", message)

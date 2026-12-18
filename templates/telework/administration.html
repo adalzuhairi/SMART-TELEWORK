@@ -119,6 +119,81 @@
 </div>
 {% endif %}
 
+{% if holiday_conflict %}
+<div class="alert alert-warning border-0 shadow-sm mb-4">
+    <h2 class="h6 fw-bold mb-1"><i class="bi bi-exclamation-triangle me-1"></i>Décision requise sur l'ajout du jour férié ({{ holiday_conflict.date_fr }})</h2>
+    <p class="small mb-2">{{ holiday_conflict.message }}</p>
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+        <form method="post" action="{% url 'telework:admin_add_holiday' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="date" value="{{ holiday_conflict.date }}">
+            <input type="hidden" name="name" value="{{ holiday_conflict.name }}">
+            {% if holiday_conflict.is_blocking %}<input type="hidden" name="is_blocking" value="on">{% endif %}
+            <input type="hidden" name="existing_reservation_action" value="CANCEL">
+            <button type="submit" class="btn btn-sm btn-danger">
+                Ajouter le jour férié et annuler les créneaux ({{ holiday_conflict.reservations|join:", " }})
+            </button>
+        </form>
+        <form method="post" action="{% url 'telework:admin_add_holiday' %}" class="d-flex gap-2 align-items-center m-0">
+            {% csrf_token %}
+            <input type="hidden" name="date" value="{{ holiday_conflict.date }}">
+            <input type="hidden" name="name" value="{{ holiday_conflict.name }}">
+            {% if holiday_conflict.is_blocking %}<input type="hidden" name="is_blocking" value="on">{% endif %}
+            <input type="hidden" name="existing_reservation_action" value="KEEP">
+            <input type="text" name="reason" class="form-control form-control-sm" style="width: 220px;" placeholder="Motif obligatoire si conservation..." required>
+            <button type="submit" class="btn btn-sm btn-outline-dark text-nowrap">
+                Ajouter et conserver exceptionnellement
+            </button>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{% if pending_arbitration_dates %}
+<div class="st-card mb-4 border-warning-subtle">
+    <div class="st-card-header bg-warning-subtle">
+        <h2 class="h6 fw-bold mb-0 text-warning-emphasis">
+            <i class="bi bi-hourglass-split me-2"></i>Demandes en attente d'arbitrage ({{ pending_arbitration_dates|length }} journée(s))
+        </h2>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Date concernée</th>
+                    <th>Candidats en file PENDING</th>
+                    <th>Clôture prévue</th>
+                    <th class="text-end">Arbitrage manuel</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in pending_arbitration_dates %}
+                <tr>
+                    <td class="fw-semibold st-tabular">{{ item.date|date:"d/m/Y" }}</td>
+                    <td>{{ item.employees|join:", " }} <span class="badge bg-warning-subtle text-warning-emphasis border">{{ item.count }}</span></td>
+                    <td class="st-tabular">{% if item.cutoff %}{{ item.cutoff|date:"d/m/Y à H:i" }}{% else %}-{% endif %}</td>
+                    <td class="text-end">
+                        <form method="post" action="{% url 'telework:admin_settle_pending' item.date|date:'Y-m-d' %}" class="m-0 d-inline">
+                            {% csrf_token %}
+                            <button type="button"
+                                    class="btn btn-sm btn-warning fw-semibold"
+                                    data-confirm-form
+                                    data-confirm-title="Forcer l'arbitrage maintenant"
+                                    data-confirm-message="Déclencher immédiatement l'arbitrage équitable pour le {{ item.date|date:'d/m/Y' }} ({{ item.employees|join:', ' }}) ?"
+                                    data-confirm-btn="Arbitrer maintenant"
+                                    data-confirm-variant="btn-warning">
+                                <i class="bi bi-scale me-1"></i>Arbitrer maintenant
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
 <!-- 1. Collaborateurs -->
 <div class="st-card mb-4">
     <div class="st-card-header">

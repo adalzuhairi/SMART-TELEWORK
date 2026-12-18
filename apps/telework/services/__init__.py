@@ -4,16 +4,18 @@ from .equity_service import (
     rank_candidates_for_date,
     resolve_slot_contention,
 )
-from .exceptions import AbsenceConflictError, BusinessRuleError
+from .exceptions import AbsenceConflictError, BusinessRuleError, HolidayConflictError
 from .leave_service import (
     cancel_own_leave,
     declare_own_leave,
     find_leave_conflicts,
+    find_pending_leave_impacts,
     get_employee_week_leave_profile,
     update_own_leave,
 )
 from .reservation_service import (
     cancel_reservation,
+    create_public_holiday,
     create_reservation,
     declare_absence,
     get_week_overview,
@@ -36,14 +38,17 @@ from .rotation_service import (
 __all__ = [
     "AbsenceConflictError",
     "BusinessRuleError",
+    "HolidayConflictError",
     "cancel_own_leave",
     "cancel_reservation",
     "compute_employee_equity_metrics",
+    "create_public_holiday",
     "create_reservation",
     "declare_absence",
     "declare_own_leave",
     "ensure_weekly_rotation",
     "find_leave_conflicts",
+    "find_pending_leave_impacts",
     "get_effective_rotation_status",
     "get_employee_week_leave_profile",
     "get_equity_dashboard_data",

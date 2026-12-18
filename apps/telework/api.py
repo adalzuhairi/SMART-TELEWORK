@@ -1,4 +1,7 @@
 from datetime import date, timedelta
+import hmac
+import os
+
 from django.db import connection
 from django.http import JsonResponse
 from rest_framework import status
@@ -14,8 +17,9 @@ from apps.telework.services import (
     create_reservation,
     get_week_overview,
     release_priority_manually,
+    settle_pending_reservations_for_date,
 )
-from apps.telework.services.time_utils import BRUSSELS_TZ, format_date_fr, get_today, get_week_start
+from apps.telework.services.time_utils import BRUSSELS_TZ, format_date_fr, get_now, get_today, get_week_start
 
 
 @api_view(["GET"])
@@ -276,3 +280,47 @@ def week_overview_api(request, week_start: str):
             ],
         }
     )
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def cron_settle_pending_api(request):
+    """
+    Point de terminaison optionnel sécurisé par CRON_SECRET permettant de déclencher
+    le règlement d'arbitrage PENDING à heure fixe (ex. J-1 14:00 via cron externe).
+    """
+    expected_secret = os.environ.get("CRON_SECRET", "").strip()
+    if not expected_secret:
+        return Response(
+            {"detail": "CRON_SECRET non configuré sur le serveur."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    auth_header = request.META.get("HTTP_AUTHORIZATION", "").strip()
+    provided_token = (
+        auth_header[7:].strip()
+        if auth_header.lower().startswith("bearer ")
+        else request.META.get("HTTP_X_CRON_SECRET", "").strip()
+    )
+    if not provided_token or not hmac.compare_digest(provided_token, expected_secret):
+        return Response({"detail": "Jeton invalide."}, status=status.HTTP_403_FORBIDDEN)
+
+    now = get_now()
+    pending_dates = list(
+        Reservation.objects.filter(status=Reservation.Status.PENDING)
+        .values_list("date", flat=True)
+        .distinct()
+        .order_by("date")
+    )
+    settled = []
+    for d in pending_dates:
+        res = settle_pending_reservations_for_date(d, now=now)
+        if res["settled"]:
+            settled.append(
+                {
+                    "date": d.isoformat(),
+                    "promoted": [r.employee.get_display_name() for r in res["promoted"]],
+                    "rejected": [r.employee.get_display_name() for r in res["rejected"]],
+                }
+            )
+    return Response({"checked_dates": len(pending_dates), "settled": settled}, status=status.HTTP_200_OK)

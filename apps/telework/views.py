@@ -33,8 +33,10 @@ from apps.telework.models import Absence, PublicHoliday, Reservation, WeeklyRota
 from apps.telework.services import (
     AbsenceConflictError,
     BusinessRuleError,
+    HolidayConflictError,
     cancel_own_leave,
     cancel_reservation,
+    create_public_holiday,
     create_reservation,
     declare_absence,
     declare_own_leave,
@@ -50,10 +52,12 @@ from apps.telework.services import (
     rank_candidates_for_date,
     release_priority_manually,
     remove_employee_from_rotation,
+    settle_pending_reservations_for_date,
     sync_employee_rotation_membership,
     update_own_leave,
     update_rotation_configuration,
 )
+from apps.telework.services.leave_service import find_pending_leave_impacts
 from apps.telework.services.export_service import (
     export_monthly_planning_pdf,
     export_reservations_excel,
@@ -83,12 +87,113 @@ def _parse_week_param(request) -> date:
     return get_week_start(get_today())
 
 
+def _enrich_week_days(overview: dict, user: Employee, leave_profile: dict, *, include_equity: bool = False) -> dict:
+    """Construit l'état enrichi par jour (droits, blocages, réservations confirmées/PENDING) sans dupliquer les règles."""
+    user_week_reservations = [
+        r for r in overview["reservations"] if r.employee_id == user.pk
+    ]
+    user_week_pending = [
+        r for r in overview["pending_reservations"] if r.employee_id == user.pk
+    ]
+    user_booked_dates = {r.date for r in user_week_reservations}
+    user_pending_dates = {r.date for r in user_week_pending}
+    user_absent_dates = set(leave_profile["leave_days"])
+    user_adjacent_forbidden_dates = set(leave_profile["adjacent_forbidden_days"])
+
+    priority_blocks_user = (
+        not overview["rotation"].is_priority_released
+        and overview["effective_status"] == WeeklyRotation.Status.ACTIVE
+        and user.pk != overview["rotation"].priority_employee_id
+    )
+    effective_weekly_limit = min(overview["weekly_limit"], leave_profile["allowed_weekly_quota"])
+    weekly_limit_reached = len(user_week_reservations) >= effective_weekly_limit
+
+    enriched_days = []
+    for d in overview["days"]:
+        reason = ""
+        can_book = True
+        if d["is_past"]:
+            can_book = False
+            reason = "Date passée"
+        elif overview["is_week_already_started"]:
+            can_book = False
+            reason = "Semaine déjà commencée"
+        elif overview["is_before_booking_open"]:
+            can_book = False
+            reason = f"Ouvre le {overview['booking_opens_at_local']:%d/%m/%Y}"
+        elif d["is_blocked"]:
+            can_book = False
+            reason = f"Jour férié ({d['holiday'].name})"
+        elif d["date"] in user_absent_dates:
+            can_book = False
+            reason = "Congé déclaré"
+        elif leave_profile["allowed_weekly_quota"] == 0:
+            can_book = False
+            if leave_profile["leave_count"] >= 2:
+                reason = "Aucun télétravail (2+ jours de congé)"
+            else:
+                reason = "Aucun télétravail (jours fériés)"
+        elif d["date"] in user_adjacent_forbidden_dates:
+            can_book = False
+            reason = "Jour adjacent au congé (interdit)"
+        elif d["date"] in user_booked_dates:
+            can_book = False
+            reason = "Déjà réservé"
+        elif d["date"] in user_pending_dates:
+            can_book = False
+            reason = "En attente d'arbitrage"
+        elif priority_blocks_user:
+            can_book = False
+            reason = f"Priorité active pour {overview['rotation'].priority_employee.get_display_name()}"
+        elif weekly_limit_reached:
+            can_book = False
+            reason = "Limite hebdomadaire atteinte"
+        elif d["is_full"]:
+            can_book = False
+            reason = "Complet"
+
+        equity_info = None
+        if include_equity and can_book and user.is_in_rotation:
+            ranking = rank_candidates_for_date(d["date"], candidates=overview["team_employees"])
+            equity_info = next((r for r in ranking if r["employee"].pk == user.pk), None)
+
+        user_res = next((r for r in d["reservations"] if r.employee_id == user.pk), None)
+        user_pending_res = next(
+            (r for r in d["pending_reservations"] if r.employee_id == user.pk),
+            None,
+        )
+        enriched_days.append(
+            {
+                **d,
+                "can_book": can_book,
+                "disabled_reason": reason,
+                "user_reservation": user_res,
+                "user_pending_reservation": user_pending_res,
+                "equity_info": equity_info,
+            }
+        )
+
+    return {
+        "enriched_days": enriched_days,
+        "user_week_reservations": user_week_reservations,
+        "user_week_pending": user_week_pending,
+        "user_booked_dates": user_booked_dates,
+        "user_pending_dates": user_pending_dates,
+        "priority_blocks_user": priority_blocks_user,
+        "effective_weekly_limit": effective_weekly_limit,
+        "user_booked_count": len(user_week_reservations),
+        "user_pending_count": len(user_week_pending),
+        "user_remaining_weekly": max(0, effective_weekly_limit - len(user_week_reservations)),
+    }
+
+
 @login_required
 def dashboard_view(request):
-    """Tableau de bord principal Smart Telework."""
+    """Tableau de bord principal Smart Telework (semaine en cours + semaine ouverte à J-7)."""
     now = get_now()
     today = now.date()
     current_monday = get_week_start(today)
+    open_monday = current_monday + timedelta(days=7)
 
     team_employees = get_rotation_order()
     if not team_employees:
@@ -112,13 +217,34 @@ def dashboard_view(request):
     user_week_reservations = [
         r for r in overview["reservations"] if r.employee_id == request.user.pk
     ]
+
+    # Semaine ouverte à la réservation (1 semaine à l'avance)
+    open_overview = get_week_overview(open_monday, now=now)
+    open_leave_profile = get_employee_week_leave_profile(
+        request.user,
+        open_monday,
+        config_max_days=open_overview["weekly_limit"],
+        holiday_quota_policy=open_overview["config"].holiday_quota_policy,
+    )
+    open_state = _enrich_week_days(
+        open_overview, request.user, open_leave_profile, include_equity=False
+    )
+    open_can_release_priority = (
+        not open_overview["rotation"].is_priority_released
+        and open_overview["is_booking_window_open"]
+        and (
+            request.user.pk == open_overview["rotation"].priority_employee_id
+            or request.user.is_admin_role
+        )
+    )
+
     next_user_reservation = (
         Reservation.objects.filter(
             employee=request.user,
-            status=Reservation.Status.CONFIRMED,
+            status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
             date__gte=today,
         )
-        .order_by("date")
+        .order_by("date", "status")
         .first()
     )
 
@@ -159,6 +285,16 @@ def dashboard_view(request):
         "active_nav": "dashboard",
         "team_ready": True,
         "overview": overview,
+        "open_overview": open_overview,
+        "open_leave_profile": open_leave_profile,
+        "open_enriched_days": open_state["enriched_days"],
+        "open_user_booked_count": open_state["user_booked_count"],
+        "open_user_pending_count": open_state["user_pending_count"],
+        "open_effective_weekly_limit": open_state["effective_weekly_limit"],
+        "open_user_remaining_weekly": open_state["user_remaining_weekly"],
+        "open_priority_blocks_user": open_state["priority_blocks_user"],
+        "open_can_release_priority": open_can_release_priority,
+        "open_deadline_iso": open_overview["deadline_local"].isoformat(),
         "today": today,
         "user_week_reservations": user_week_reservations,
         "user_booked_dates": {r.date for r in user_week_reservations},
@@ -262,16 +398,7 @@ def reservations_view(request):
         config_max_days=overview["weekly_limit"],
         holiday_quota_policy=overview["config"].holiday_quota_policy,
     )
-    user_week_reservations = [
-        r for r in overview["reservations"] if r.employee_id == request.user.pk
-    ]
-    user_week_pending = [
-        r for r in overview["pending_reservations"] if r.employee_id == request.user.pk
-    ]
-    user_booked_dates = {r.date for r in user_week_reservations}
-    user_pending_dates = {r.date for r in user_week_pending}
-    user_absent_dates = set(leave_profile["leave_days"])
-    user_adjacent_forbidden_dates = set(leave_profile["adjacent_forbidden_days"])
+    state = _enrich_week_days(overview, request.user, leave_profile, include_equity=True)
 
     upcoming_reservations = (
         Reservation.objects.filter(
@@ -290,94 +417,20 @@ def reservations_view(request):
         .order_by("-date")[:20]
     )
 
-    priority_blocks_user = (
-        not overview["rotation"].is_priority_released
-        and overview["effective_status"] == WeeklyRotation.Status.ACTIVE
-        and request.user.pk != overview["rotation"].priority_employee_id
-    )
-    effective_weekly_limit = min(overview["weekly_limit"], leave_profile["allowed_weekly_quota"])
-    weekly_limit_reached = len(user_week_reservations) >= effective_weekly_limit
-
-    # Enrichit chaque jour avec le statut de réservabilité et l'indicateur d'équité (non bloquant)
-    enriched_days = []
-    for d in overview["days"]:
-        reason = ""
-        can_book = True
-        if d["is_past"]:
-            can_book = False
-            reason = "Date passée"
-        elif overview["is_week_already_started"]:
-            can_book = False
-            reason = "Semaine déjà commencée"
-        elif overview["is_before_booking_open"]:
-            can_book = False
-            reason = f"Ouvre le {overview['booking_opens_at_local']:%d/%m/%Y}"
-        elif d["is_blocked"]:
-            can_book = False
-            reason = f"Jour férié ({d['holiday'].name})"
-        elif d["date"] in user_absent_dates:
-            can_book = False
-            reason = "Congé déclaré"
-        elif leave_profile["allowed_weekly_quota"] == 0:
-            can_book = False
-            if leave_profile["leave_count"] >= 2:
-                reason = "Aucun télétravail (2+ jours de congé)"
-            else:
-                reason = "Aucun télétravail (jours fériés)"
-        elif d["date"] in user_adjacent_forbidden_dates:
-            can_book = False
-            reason = "Jour adjacent au congé (interdit)"
-        elif d["date"] in user_booked_dates:
-            can_book = False
-            reason = "Déjà réservé"
-        elif d["date"] in user_pending_dates:
-            can_book = False
-            reason = "En attente d'arbitrage"
-        elif priority_blocks_user:
-            can_book = False
-            reason = f"Priorité active pour {overview['rotation'].priority_employee.get_display_name()}"
-        elif weekly_limit_reached:
-            can_book = False
-            reason = "Limite hebdomadaire atteinte"
-        elif d["is_full"]:
-            can_book = False
-            reason = "Complet"
-
-        equity_info = None
-        if can_book and request.user.is_in_rotation:
-            ranking = rank_candidates_for_date(d["date"], candidates=overview["team_employees"])
-            equity_info = next((r for r in ranking if r["employee"].pk == request.user.pk), None)
-
-        user_res = next((r for r in d["reservations"] if r.employee_id == request.user.pk), None)
-        user_pending_res = next(
-            (r for r in d["pending_reservations"] if r.employee_id == request.user.pk),
-            None,
-        )
-        enriched_days.append(
-            {
-                **d,
-                "can_book": can_book,
-                "disabled_reason": reason,
-                "user_reservation": user_res,
-                "user_pending_reservation": user_pending_res,
-                "equity_info": equity_info,
-            }
-        )
-
     context = {
         "active_nav": "reservations",
         "overview": overview,
         "leave_profile": leave_profile,
-        "effective_weekly_limit": effective_weekly_limit,
-        "enriched_days": enriched_days,
+        "effective_weekly_limit": state["effective_weekly_limit"],
+        "enriched_days": state["enriched_days"],
         "prev_week": week_start - timedelta(days=7),
         "next_week": week_start + timedelta(days=7),
         "current_week": get_week_start(today),
         "open_week": get_week_start(today) + timedelta(days=7),
-        "user_booked_count": len(user_week_reservations),
-        "user_pending_count": len(user_week_pending),
-        "user_remaining_weekly": max(0, effective_weekly_limit - len(user_week_reservations)),
-        "priority_blocks_user": priority_blocks_user,
+        "user_booked_count": state["user_booked_count"],
+        "user_pending_count": state["user_pending_count"],
+        "user_remaining_weekly": state["user_remaining_weekly"],
+        "priority_blocks_user": state["priority_blocks_user"],
         "can_release_priority": (
             not overview["rotation"].is_priority_released
             and (
@@ -514,6 +567,19 @@ def my_leaves_view(request):
                     request,
                     f"Congé validé automatiquement du {format_date_fr(absence.start_date)} au {format_date_fr(absence.end_date)}.",
                 )
+                impacted_pending = find_pending_leave_impacts(
+                    request.user,
+                    start_date=absence.start_date,
+                    end_date=absence.end_date,
+                    today=today,
+                    exclude_absence_id=absence.pk,
+                )
+                if impacted_pending:
+                    dates_list = ", ".join(format_date_fr(r.date) for r in impacted_pending)
+                    messages.warning(
+                        request,
+                        f"Attention : vos demandes en attente d'arbitrage du {dates_list} deviennent incompatibles avec ce congé et seront automatiquement écartées lors de l'arbitrage (vous pouvez aussi les retirer dans Réservations).",
+                    )
                 return redirect("telework:my_leaves")
             except AbsenceConflictError as exc:
                 messages.error(request, exc.message)
@@ -582,6 +648,19 @@ def my_leave_edit_view(request, pk: int):
                     request,
                     f"Congé mis à jour ({format_date_fr(updated.start_date)} → {format_date_fr(updated.end_date)}).",
                 )
+                impacted_pending = find_pending_leave_impacts(
+                    updated.employee,
+                    start_date=updated.start_date,
+                    end_date=updated.end_date,
+                    today=get_today(),
+                    exclude_absence_id=updated.pk,
+                )
+                if impacted_pending:
+                    dates_list = ", ".join(format_date_fr(r.date) for r in impacted_pending)
+                    messages.warning(
+                        request,
+                        f"Attention : des demandes en attente d'arbitrage ({dates_list}) deviennent incompatibles avec ce congé et seront écartées lors de l'arbitrage.",
+                    )
                 return redirect("telework:my_leaves")
             except (AbsenceConflictError, BusinessRuleError) as exc:
                 messages.error(request, exc.message)
@@ -734,9 +813,32 @@ def admin_dashboard_view(request):
         else []
     )
 
-    # Liens d'invitation générés dans la session (affichage unique sécurisé)
+    # Liens d'invitation et conflits générés dans la session (affichage unique sécurisé)
     generated_invite = request.session.pop("generated_invite", None)
     absence_conflict = request.session.pop("absence_conflict", None)
+    holiday_conflict = request.session.pop("holiday_conflict", None)
+
+    pending_qs = (
+        Reservation.objects.filter(status=Reservation.Status.PENDING)
+        .select_related("employee")
+        .order_by("date", "created_at")
+    )
+    pending_by_date: dict[date, list[Reservation]] = {}
+    for pr in pending_qs:
+        pending_by_date.setdefault(pr.date, []).append(pr)
+    pending_arbitration_dates = [
+        {
+            "date": d,
+            "count": len(items),
+            "employees": [r.employee.get_display_name() for r in items],
+            "cutoff": (
+                items[0].arbitration_cutoff_at.astimezone(BRUSSELS_TZ)
+                if items[0].arbitration_cutoff_at
+                else None
+            ),
+        }
+        for d, items in sorted(pending_by_date.items())
+    ]
 
     config_form = RotationConfigurationForm(instance=config)
     holiday_form = PublicHolidayForm()
@@ -767,6 +869,8 @@ def admin_dashboard_view(request):
         "employee_create_form": employee_create_form,
         "generated_invite": generated_invite,
         "absence_conflict": absence_conflict,
+        "holiday_conflict": holiday_conflict,
+        "pending_arbitration_dates": pending_arbitration_dates,
         "today": today,
     }
     return render(request, "telework/administration.html", context)
@@ -1115,23 +1219,79 @@ def admin_cancel_absence(request, pk: int):
 def admin_add_holiday(request):
     form = PublicHolidayForm(request.POST)
     if form.is_valid():
-        holiday = form.save(commit=False)
-        holiday.created_by = request.user
-        holiday.save()
-        record_audit(
-            actor=request.user,
-            action=AuditLog.Action.HOLIDAY_CREATED,
-            target_type="PublicHoliday",
-            target_id=str(holiday.pk),
-            target_date=holiday.date,
-            new_status="BLOCKING" if holiday.is_blocking else "INFO",
-            details=f"Jour férié ajouté : {holiday.name} ({format_date_fr(holiday.date)}).",
-        )
-        messages.success(request, f"Jour férié '{holiday.name}' ajouté.")
+        h_date = form.cleaned_data["date"]
+        name = form.cleaned_data["name"]
+        is_blocking = form.cleaned_data["is_blocking"]
+        decision = form.cleaned_data.get("existing_reservation_action") or None
+        reason = form.cleaned_data.get("reason") or ""
+        try:
+            holiday = create_public_holiday(
+                holiday_date=h_date,
+                name=name,
+                is_blocking=is_blocking,
+                actor=request.user,
+                existing_reservation_action=decision,
+                reason=reason,
+            )
+            messages.success(request, f"Jour férié '{holiday.name}' ajouté.")
+        except HolidayConflictError as exc:
+            request.session["holiday_conflict"] = {
+                "message": exc.message,
+                "date": h_date.isoformat(),
+                "date_fr": format_date_fr(h_date),
+                "name": name,
+                "is_blocking": is_blocking,
+                "reservations": [
+                    f"{r.employee.get_display_name()} ({r.get_status_display()})"
+                    for r in exc.existing_reservations
+                ],
+            }
+            messages.warning(request, exc.message)
+        except BusinessRuleError as exc:
+            messages.error(request, exc.message)
     else:
         for field, errors in form.errors.items():
             for err in errors:
                 messages.error(request, f"{field} : {err}")
+    return redirect("telework:admin_dashboard")
+
+
+@admin_required
+@require_POST
+def admin_settle_pending(request, target_date: str):
+    """Permet à l'administrateur de déclencher manuellement l'arbitrage PENDING pour une journée."""
+    try:
+        parsed_date = date.fromisoformat(target_date)
+    except ValueError:
+        messages.error(request, "Date d'arbitrage invalide.")
+        return redirect("telework:admin_dashboard")
+
+    outcome = settle_pending_reservations_for_date(parsed_date, force=True)
+    if not outcome["settled"]:
+        messages.info(
+            request,
+            f"Aucune demande en attente à arbitrer pour le {format_date_fr(parsed_date)}.",
+        )
+    else:
+        promoted_names = ", ".join(r.employee.get_display_name() for r in outcome["promoted"]) or "aucune"
+        record_audit(
+            actor=request.user,
+            action=AuditLog.Action.ADMIN_EXCEPTION,
+            target_type="Arbitration",
+            target_id=parsed_date.isoformat(),
+            target_date=parsed_date,
+            week_start_date=get_week_start(parsed_date),
+            details=(
+                f"Arbitrage déclenché manuellement par {request.user.get_display_name()} "
+                f"pour le {format_date_fr(parsed_date)} ({len(outcome['promoted'])} confirmée(s) : {promoted_names})."
+            ),
+        )
+        messages.success(
+            request,
+            f"Arbitrage exécuté pour le {format_date_fr(parsed_date)} : "
+            f"{len(outcome['promoted'])} confirmée(s) ({promoted_names}), "
+            f"{len(outcome['rejected'])} écartée(s).",
+        )
     return redirect("telework:admin_dashboard")
 
 

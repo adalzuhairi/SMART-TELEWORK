@@ -31,13 +31,15 @@ urlpatterns = [
     path("administration/absences/<int:pk>/annuler/", views.admin_cancel_absence, name="admin_cancel_absence"),
     path("administration/jours-feries/ajouter/", views.admin_add_holiday, name="admin_add_holiday"),
     path("administration/jours-feries/<int:pk>/supprimer/", views.admin_delete_holiday, name="admin_delete_holiday"),
+    path("administration/arbitrage/<str:target_date>/forcer/", views.admin_settle_pending, name="admin_settle_pending"),
 
     # Exports
     path("exports/planning-hebdo.pdf", views.export_weekly_pdf_view, name="export_weekly_pdf"),
     path("exports/planning-mensuel.pdf", views.export_monthly_pdf_view, name="export_monthly_pdf"),
     path("exports/reservations.xlsx", views.export_excel_view, name="export_excel"),
 
-    # API REST / FullCalendar
+    # API REST / FullCalendar / Cron
+    path("cron/settle-pending/", api.cron_settle_pending_api, name="cron_settle_pending"),
     path("api/calendar-events/", api.calendar_events_api, name="api_calendar_events"),
     path("api/reservations/", api.create_reservation_api, name="api_reservation_create"),
     path("api/reservations/<int:pk>/cancel/", api.cancel_reservation_api, name="api_reservation_cancel"),

@@ -125,9 +125,17 @@
 
 <!-- FullCalendar Interactive View -->
 <div class="st-card">
-    <div class="st-card-header">
-        <h2 class="h6 fw-bold mb-0">Calendrier interactif mensuel / hebdomadaire</h2>
-        <span class="small text-muted">Cliquez sur une date pour réserver</span>
+    <div class="st-card-header flex-wrap">
+        <div>
+            <h2 class="h6 fw-bold mb-0">Calendrier interactif mensuel / hebdomadaire</h2>
+            <span class="small text-muted">Cliquez sur une date pour réserver · Les réservations ouvrent {{ overview.config.booking_open_days_before }} jours à l'avance</span>
+        </div>
+        <div class="d-flex flex-wrap gap-2 small">
+            <span class="badge bg-primary-subtle text-primary border">Télétravail confirmé (couleur collaborateur)</span>
+            <span class="badge bg-warning text-dark">En attente d'arbitrage</span>
+            <span class="badge bg-danger">Jour férié</span>
+            <span class="badge bg-secondary-subtle text-secondary border">Absent(e)</span>
+        </div>
     </div>
     <div class="st-card-body">
         <div id="stFullCalendar"></div>

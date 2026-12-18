@@ -359,6 +359,74 @@ def find_leave_conflicts(
     return conflicts
 
 
+def find_pending_leave_impacts(
+    employee: Employee,
+    *,
+    start_date: date,
+    end_date: date,
+    today: date,
+    exclude_absence_id: int | None = None,
+) -> list[Reservation]:
+    """
+    Identifie les demandes PENDING (>= today) qui deviennent incompatibles avec le congé
+    [start_date, end_date] et seront automatiquement écartées si l'arbitrage a lieu.
+    """
+    config = get_or_create_active_config()
+    prev_adj = previous_working_day(start_date)
+    next_adj = next_working_day(end_date)
+    first_week = get_week_start(min(start_date, prev_adj))
+    last_week = get_week_start(max(end_date, next_adj))
+
+    affected_weeks: list[date] = []
+    cursor = first_week
+    while cursor <= last_week:
+        affected_weeks.append(cursor)
+        cursor += timedelta(days=7)
+
+    pending_list = list(
+        Reservation.objects.filter(
+            employee=employee,
+            status=Reservation.Status.PENDING,
+            week_start_date__in=affected_weeks,
+            date__gte=today,
+        ).order_by("date")
+    )
+    if not pending_list:
+        return []
+
+    by_week: dict[date, list[Reservation]] = {}
+    for res in pending_list:
+        by_week.setdefault(res.week_start_date, []).append(res)
+
+    impacted: list[Reservation] = []
+    for ws, week_res in by_week.items():
+        profile = get_employee_week_leave_profile(
+            employee,
+            ws,
+            config_max_days=config.max_days_per_week,
+            holiday_quota_policy=config.holiday_quota_policy,
+            exclude_absence_id=exclude_absence_id,
+            extra_ranges=[(start_date, end_date)],
+        )
+        leave_set = set(profile["leave_days"])
+        adj_set = set(profile["adjacent_forbidden_days"])
+        quota = profile["allowed_weekly_quota"]
+        confirmed_count = Reservation.objects.filter(
+            employee=employee,
+            status=Reservation.Status.CONFIRMED,
+            week_start_date=ws,
+        ).count()
+        for res in week_res:
+            if (
+                res.date in leave_set
+                or res.date in adj_set
+                or quota == 0
+                or confirmed_count >= quota
+            ):
+                impacted.append(res)
+    return impacted
+
+
 def _validate_leave_dates(
     employee: Employee,
     start_date: date,

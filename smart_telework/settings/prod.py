@@ -23,6 +23,13 @@ DATABASES = {
     )
 }
 
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "smart_telework_cache",
+    }
+}
+
 render_hostname = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
 ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", [])
 if render_hostname and render_hostname not in ALLOWED_HOSTS:

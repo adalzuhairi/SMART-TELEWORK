@@ -42,6 +42,21 @@ class RotationConfigurationForm(BootstrapFormMixin, forms.ModelForm):
 
 
 class PublicHolidayForm(BootstrapFormMixin, forms.ModelForm):
+    existing_reservation_action = forms.ChoiceField(
+        label="Décision sur les réservations existantes",
+        required=False,
+        choices=[
+            ("", "-- Demander confirmation si conflit --"),
+            ("CANCEL", "Annuler les réservations et demandes en attente sur cette date"),
+            ("KEEP", "Conserver exceptionnellement les réservations existantes (motif requis)"),
+        ],
+    )
+    reason = forms.CharField(
+        label="Motif exceptionnel (si conservation)",
+        max_length=255,
+        required=False,
+    )
+
     class Meta:
         model = PublicHoliday
         fields = ["date", "name", "is_blocking"]

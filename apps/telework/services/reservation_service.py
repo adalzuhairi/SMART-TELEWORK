@@ -12,7 +12,7 @@ from apps.telework.models import (
     WeeklyRotation,
 )
 
-from .exceptions import AbsenceConflictError, BusinessRuleError
+from .exceptions import AbsenceConflictError, BusinessRuleError, HolidayConflictError
 from .leave_service import (
     find_leave_conflicts,
     get_employee_week_leave_profile,
@@ -1233,6 +1233,161 @@ def declare_absence(
                 )
 
     return absence
+
+
+def create_public_holiday(
+    *,
+    holiday_date: date,
+    name: str,
+    is_blocking: bool,
+    actor: Employee,
+    existing_reservation_action: str | None = None,
+    reason: str = "",
+    now: datetime | None = None,
+) -> PublicHoliday:
+    """
+    Crée un jour férié ou indisponible côté serveur.
+    Si `is_blocking=True` et que des réservations CONFIRMED ou PENDING existent déjà
+    pour cette date, exige une décision explicite ('CANCEL' ou 'KEEP') sans jamais
+    supprimer silencieusement les réservations existantes.
+    """
+    if not actor.is_admin_role:
+        raise BusinessRuleError("UNAUTHORIZED", "Action réservée aux administrateurs.")
+
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise BusinessRuleError("INVALID_NAME", "L'intitulé du jour férié est obligatoire.")
+
+    if PublicHoliday.objects.filter(date=holiday_date).exists():
+        raise BusinessRuleError(
+            "DUPLICATE_HOLIDAY",
+            f"Un jour férié existe déjà pour le {format_date_fr(holiday_date)}.",
+        )
+
+    current_now = get_now(now)
+    config = get_or_create_active_config()
+
+    existing_reservations: list[Reservation] = []
+    if is_blocking:
+        existing_reservations = list(
+            Reservation.objects.filter(
+                date=holiday_date,
+                status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
+            )
+            .select_related("employee")
+            .order_by("status", "employee__display_name")
+        )
+
+    if existing_reservations and existing_reservation_action not in {"KEEP", "CANCEL"}:
+        names_str = ", ".join(
+            f"{r.employee.get_display_name()} ({r.get_status_display()})"
+            for r in existing_reservations
+        )
+        raise HolidayConflictError(
+            f"Le {format_date_fr(holiday_date)} comporte déjà {len(existing_reservations)} réservation(s) "
+            f"ou demande(s) en attente ({names_str}). Choisissez si vous souhaitez les annuler ou conserver le jour férié exceptionnellement.",
+            existing_reservations=existing_reservations,
+        )
+
+    if existing_reservations and existing_reservation_action == "KEEP" and not reason.strip():
+        raise BusinessRuleError(
+            "OVERRIDE_REASON_REQUIRED",
+            "Un motif obligatoire est requis pour conserver exceptionnellement des réservations sur un jour férié bloquant.",
+        )
+
+    with transaction.atomic():
+        daily_lock = _get_or_create_locked_daily_capacity(
+            holiday_date, config.max_employees_per_day
+        )
+
+        if existing_reservations and existing_reservation_action == "CANCEL":
+            locked_res = list(
+                Reservation.objects.select_for_update()
+                .filter(
+                    pk__in=[r.pk for r in existing_reservations],
+                    status__in=[Reservation.Status.CONFIRMED, Reservation.Status.PENDING],
+                )
+                .select_related("employee")
+                .order_by("pk")
+            )
+            for res in locked_res:
+                prev_status = res.status
+                res.status = Reservation.Status.CANCELLED
+                res.cancelled_by = actor
+                res.cancelled_at = current_now
+                res.arbitration_cutoff_at = None
+                res.cancellation_reason = f"Annulée suite à l'ajout du jour férié '{clean_name}'"
+                res.save(
+                    update_fields=[
+                        "status",
+                        "cancelled_by",
+                        "cancelled_at",
+                        "arbitration_cutoff_at",
+                        "cancellation_reason",
+                        "updated_at",
+                    ]
+                )
+                record_audit(
+                    actor=actor,
+                    action=AuditLog.Action.RESERVATION_CANCELLED,
+                    target_type="Reservation",
+                    target_id=str(res.pk),
+                    target_employee=res.employee,
+                    target_date=res.date,
+                    week_start_date=res.week_start_date,
+                    previous_status=prev_status,
+                    new_status=Reservation.Status.CANCELLED,
+                    details=res.cancellation_reason,
+                )
+                if res.employee.is_active:
+                    create_notification(
+                        recipient=res.employee,
+                        category=Notification.Category.RESERVATION_CANCELLED,
+                        title="Réservation annulée (jour férié)",
+                        message=(
+                            f"Votre créneau du {format_date_fr(res.date)} a été annulé suite à "
+                            f"l'ajout du jour férié « {clean_name} »."
+                        ),
+                        link_url="/planning/",
+                    )
+
+            daily_lock.confirmed_count = Reservation.objects.filter(
+                date=holiday_date, status=Reservation.Status.CONFIRMED
+            ).count()
+            daily_lock.save(update_fields=["confirmed_count", "updated_at"])
+
+        holiday = PublicHoliday.objects.create(
+            date=holiday_date,
+            name=clean_name,
+            is_blocking=is_blocking,
+            created_by=actor,
+        )
+        record_audit(
+            actor=actor,
+            action=AuditLog.Action.HOLIDAY_CREATED,
+            target_type="PublicHoliday",
+            target_id=str(holiday.pk),
+            target_date=holiday.date,
+            new_status="BLOCKING" if holiday.is_blocking else "INFO",
+            new_data={
+                "date": holiday.date.isoformat(),
+                "name": holiday.name,
+                "existing_reservation_action": existing_reservation_action or "NONE",
+            },
+            details=f"Jour férié ajouté : {holiday.name} ({format_date_fr(holiday.date)}).",
+        )
+        if existing_reservations and existing_reservation_action == "KEEP":
+            record_audit(
+                actor=actor,
+                action=AuditLog.Action.ADMIN_EXCEPTION,
+                target_type="PublicHoliday",
+                target_id=str(holiday.pk),
+                target_date=holiday.date,
+                new_status="BLOCKING",
+                details=f"Exception administrative : réservations conservées sur jour férié ({reason.strip()}).",
+            )
+
+    return holiday
 
 
 def get_week_overview(week_start: date, *, now: datetime | None = None) -> dict:

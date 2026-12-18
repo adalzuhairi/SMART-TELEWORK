@@ -45,6 +45,7 @@ def export_weekly_planning_pdf(week_start: date) -> BytesIO:
         spaceAfter=12,
     )
 
+    pending_total = len(overview.get("pending_reservations", []))
     elements = [
         Paragraph(
             f"Smart Telework — Planning hebdomadaire (Semaine {overview['iso_week']} / {overview['iso_year']})",
@@ -54,7 +55,8 @@ def export_weekly_planning_pdf(week_start: date) -> BytesIO:
             f"Période du {format_date_fr(overview['week_start'])} au {format_date_fr(overview['week_end'])} · "
             f"Prioritaire : {overview['rotation'].priority_employee.get_display_name()} "
             f"({overview['effective_status_label']}) · "
-            f"Généré le {get_now():%d/%m/%Y à %H:%M}",
+            + (f"{pending_total} en attente d'arbitrage · " if pending_total else "")
+            + f"Généré le {get_now():%d/%m/%Y à %H:%M}",
             sub_style,
         ),
     ]
@@ -74,6 +76,8 @@ def export_weekly_planning_pdf(week_start: date) -> BytesIO:
                 cell = "Absent(e)"
             elif any(r.employee_id == emp.pk for r in day_info["reservations"]):
                 cell = "Télétravail"
+            elif any(r.employee_id == emp.pk for r in day_info.get("pending_reservations", [])):
+                cell = "En attente (arbitrage)"
             else:
                 cell = "Bureau / Libre"
             row.append(cell)
@@ -277,7 +281,7 @@ def export_reservations_excel(
 
     # Feuille 2 : Statistiques collaborateurs
     ws_stats = wb.create_sheet("Statistiques équipe")
-    ws_stats.append(["Collaborateur", "Réservations confirmées", "Réservations annulées", "Semaines prioritaires"])
+    ws_stats.append(["Collaborateur", "Réservations confirmées", "Demandes en attente", "Réservations annulées", "Semaines prioritaires"])
     for cell in ws_stats[1]:
         cell.fill = header_fill
         cell.font = header_font
@@ -288,13 +292,14 @@ def export_reservations_excel(
     for emp in employees:
         emp_res = [r for r in reservations if r.employee_id == emp.pk]
         conf_count = sum(1 for r in emp_res if r.status == Reservation.Status.CONFIRMED)
+        pend_count = sum(1 for r in emp_res if r.status == Reservation.Status.PENDING)
         canc_count = sum(1 for r in emp_res if r.status == Reservation.Status.CANCELLED)
         prio_qs = WeeklyRotation.objects.filter(priority_employee=emp)
         if date_from:
             prio_qs = prio_qs.filter(week_start_date__gte=date_from - timedelta(days=7))
         if date_to:
             prio_qs = prio_qs.filter(week_start_date__lte=date_to)
-        ws_stats.append([emp.get_display_name(), conf_count, canc_count, prio_qs.count()])
+        ws_stats.append([emp.get_display_name(), conf_count, pend_count, canc_count, prio_qs.count()])
 
     # Feuille 3 : Historique des rotations
     ws_rot = wb.create_sheet("Rotations")

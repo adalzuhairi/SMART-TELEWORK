@@ -19,9 +19,9 @@ Elle gère les réservations hebdomadaires de télétravail pour une équipe de 
   - La priorité s'exerce temporairement le lundi d'ouverture de **00:00 à 12:00** (`Europe/Brussels`, gestion automatique heure d'été/hiver).
   - Libération automatique dès que le collaborateur prioritaire atteint son quota adapté, à 12:00, en cas d'absence/congé pendant la fenêtre ou sans droit au télétravail, ou par libération manuelle.
 - **Jours fériés, congés autonomes (« Mes congés ») & arbitrage équitable (`PENDING`)** :
-  - Les jours fériés ne sont jamais réservables, ne sont jamais assimilés à des congés personnels et réduisent le quota hebdomadaire selon la règle configurable (`holiday_quota_policy`, par défaut `-1` jour par jour férié ouvrable).
+  - Les jours fériés ne sont jamais réservables, ne sont jamais assimilés à des congés personnels et réduisent le quota hebdomadaire selon la règle configurable (`holiday_quota_policy`, par défaut `-1` jour par jour férié ouvrable) ; l'ajout d'un jour férié bloquant sur des créneaux déjà réservés requiert une décision explicite.
   - Congés autonomes : 1 jour de congé limite à 1 jour de télétravail avec jours adjacents interdits ; 2+ jours suppriment le télétravail de la semaine ; les réservations confirmées en conflit ne sont jamais supprimées automatiquement.
-  - File d'arbitrage `PENDING` sur la dernière place disponible avant **J-1 à 14:00** (`Europe/Brussels`) avec départage automatique selon le moteur d'équité.
+  - File d'arbitrage `PENDING` sur la dernière place disponible avant **J-1 à 14:00** (`Europe/Brussels`), avec commande `python manage.py settle_pending`, endpoint optionnel `POST /cron/settle-pending/` (sécurisé par `CRON_SECRET`) et bouton administrateur d'arbitrage manuel.
 - **Validation stricte côté serveur & concurrence PostgreSQL** :
   - Maximum 2 jours par semaine et par collaborateur (configurable).
   - Capacité maximale de 3 collaborateurs par jour (configurable).

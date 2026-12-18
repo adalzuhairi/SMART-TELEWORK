@@ -37,6 +37,159 @@
 </div>
 {% else %}
 
+<!-- Open Week Booking Panel (Semaine prochaine ouverte à J-7) -->
+<div class="st-card mb-4 border-primary-subtle">
+    <div class="st-card-header flex-wrap">
+        <div class="d-flex align-items-center gap-2">
+            <i class="bi bi-calendar-plus text-primary fs-5"></i>
+            <div>
+                <h2 class="h6 fw-bold mb-0">
+                    Réservations ouvertes — Semaine {{ open_overview.iso_week }} ({{ open_overview.week_start|date:"d/m/Y" }} au {{ open_overview.week_end|date:"d/m/Y" }})
+                </h2>
+                <small class="text-muted st-tabular">
+                    Priorité : <strong>{{ open_overview.rotation.priority_employee.get_display_name }}</strong>
+                    ({{ open_overview.effective_status_label }})
+                    · Votre quota : <strong>{{ open_user_booked_count }} / {{ open_effective_weekly_limit }}</strong>
+                    {% if open_user_pending_count %}· <span class="text-warning-emphasis fw-semibold">{{ open_user_pending_count }} en attente</span>{% endif %}
+                </small>
+            </div>
+        </div>
+        <div class="d-flex align-items-center gap-2">
+            {% if open_can_release_priority %}
+            <form method="post" action="{% url 'telework:release_priority' open_overview.week_start|date:'Y-m-d' %}" class="m-0">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{% url 'telework:dashboard' %}">
+                <button type="button"
+                        class="btn btn-sm btn-outline-primary fw-semibold"
+                        data-confirm-form
+                        data-confirm-title="Libérer la priorité"
+                        data-confirm-message="Voulez-vous libérer immédiatement la priorité pour la semaine du {{ open_overview.week_start|date:'d/m/Y' }} ?"
+                        data-confirm-btn="Libérer">
+                    <i class="bi bi-unlock me-1"></i>Libérer ma priorité
+                </button>
+            </form>
+            {% endif %}
+            <a href="{% url 'telework:reservations' %}?week={{ open_overview.week_start|date:'Y-m-d' }}" class="btn btn-sm btn-primary">
+                Interface détaillée
+            </a>
+        </div>
+    </div>
+    <div class="st-card-body">
+        {% if open_leave_profile.warnings %}
+        <div class="alert alert-info border-0 py-2 px-3 small mb-3">
+            {% for warn in open_leave_profile.warnings %}
+            <div><i class="bi bi-info-circle me-1"></i>{{ warn }}</div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        <div class="row g-3 row-cols-1 row-cols-md-2 row-cols-xl-5">
+            {% for day in open_enriched_days %}
+            <div class="col">
+                <div class="st-day-card {% if day.is_blocked %}is-holiday{% endif %}">
+                    <div>
+                        <div class="d-flex justify-content-between align-items-start mb-2">
+                            <div>
+                                <div class="fw-bold">{{ day.weekday_name }}</div>
+                                <div class="small text-muted st-tabular">{{ day.date|date:"d/m/Y" }}</div>
+                            </div>
+                            {% if day.is_blocked %}
+                            <span class="badge bg-danger">Férié</span>
+                            {% elif day.is_full %}
+                            <span class="badge bg-secondary">Complet</span>
+                            {% else %}
+                            <span class="badge bg-success-subtle text-success st-tabular">{{ day.remaining }} libre(s)</span>
+                            {% endif %}
+                        </div>
+
+                        {% if day.is_blocked %}
+                        <p class="small text-danger mb-2">{{ day.holiday.name }}</p>
+                        {% else %}
+                        <div class="small text-muted mb-2 st-tabular">{{ day.occupied }} / {{ day.max_capacity }} occupée(s)</div>
+                        <div class="d-flex flex-column gap-1 mb-3">
+                            {% for res in day.reservations %}
+                            <span class="st-emp-pill" style="background-color: {{ res.employee.color_hex }};">
+                                {{ res.employee.get_display_name }}
+                            </span>
+                            {% empty %}
+                            <span class="small text-muted fst-italic">Aucune réservation</span>
+                            {% endfor %}
+                            {% for pend in day.pending_reservations %}
+                            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle text-start st-tabular">
+                                <i class="bi bi-hourglass-split me-1"></i>{{ pend.employee.get_display_name }} (en attente)
+                            </span>
+                            {% endfor %}
+                        </div>
+                        {% endif %}
+                    </div>
+
+                    <div>
+                        {% if day.user_reservation %}
+                        <form method="post" action="{% url 'telework:reservation_cancel' day.user_reservation.pk %}" class="m-0">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{% url 'telework:dashboard' %}">
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-danger w-100"
+                                    data-confirm-form
+                                    data-confirm-title="Annuler la réservation"
+                                    data-confirm-message="Annuler votre réservation du {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }} ?"
+                                    data-confirm-btn="Annuler ma réservation"
+                                    data-confirm-variant="btn-danger">
+                                Annuler
+                            </button>
+                        </form>
+                        {% elif day.user_pending_reservation %}
+                        <form method="post" action="{% url 'telework:reservation_cancel' day.user_pending_reservation.pk %}" class="m-0">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{% url 'telework:dashboard' %}">
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-warning text-dark w-100"
+                                    data-confirm-form
+                                    data-confirm-title="Retirer la demande en attente"
+                                    data-confirm-message="Retirer votre demande en attente pour le {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }} ?"
+                                    data-confirm-btn="Retirer"
+                                    data-confirm-variant="btn-warning">
+                                Retirer (en attente)
+                            </button>
+                        </form>
+                        {% elif day.can_book %}
+                        <form method="post" action="{% url 'telework:reservation_create' %}" class="m-0">
+                            {% csrf_token %}
+                            <input type="hidden" name="date" value="{{ day.date|date:'Y-m-d' }}">
+                            <input type="hidden" name="next" value="{% url 'telework:dashboard' %}">
+                            {% if day.requires_arbitration %}
+                            <button type="button"
+                                    class="btn btn-sm btn-warning w-100 fw-semibold"
+                                    data-confirm-form
+                                    data-confirm-title="Demander la dernière place (arbitrage)"
+                                    data-confirm-message="Votre demande pour le {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }} sera arbitrée le {{ day.arbitration_cutoff_local|date:'d/m/Y à H:i' }}."
+                                    data-confirm-btn="Soumettre"
+                                    data-confirm-variant="btn-warning">
+                                Demander (arbitrage)
+                            </button>
+                            {% else %}
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-primary w-100"
+                                    data-confirm-form
+                                    data-confirm-title="Confirmer la réservation"
+                                    data-confirm-message="Réserver le {{ day.weekday_name|lower }} {{ day.date|date:'d/m/Y' }} ?"
+                                    data-confirm-btn="Confirmer">
+                                Réserver
+                            </button>
+                            {% endif %}
+                        </form>
+                        {% else %}
+                        <button type="button" class="btn btn-sm btn-light border w-100 text-muted" disabled>
+                            {{ day.disabled_reason }}
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+
 <!-- Row 1: Priority Card + Personal Summary -->
 <div class="row g-4 mb-4">
     <div class="col-lg-7">
@@ -221,6 +374,11 @@
                             </span>
                             {% empty %}
                             <span class="small text-muted fst-italic">Aucune réservation</span>
+                            {% endfor %}
+                            {% for pend in day.pending_reservations %}
+                            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle text-start st-tabular">
+                                <i class="bi bi-hourglass-split me-1"></i>{{ pend.employee.get_display_name }} (en attente)
+                            </span>
                             {% endfor %}
                             {% for ab in day.absences %}
                             <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle text-start">
